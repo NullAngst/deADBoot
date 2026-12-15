@@ -32,10 +32,11 @@ Check these still resolve and return what `deadboot/downloads.py` expects:
 1. For each file in `data/roms/`, open every URL with `<codename>` replaced by `caiman` and make sure it lands on the right device section. Same for Google's factory image and OTA pages (`https://developers.google.com/android/images#caiman`, `.../ota#caiman`).
 2. Read each project's current install guide against its profile:
    - GrapheneOS (`https://grapheneos.org/install/cli`): minimum fastboot version, signing method, the `allowed_signers` URL, the expected "Good" line, relock advice.
-   - LineageOS wiki: install flow (recovery, sideload, the reboot before add-ons), whether caiman is official, extra images it lists.
+   - LineageOS wiki: install flow (recovery, sideload, the reboot before add-ons), whether caiman is official, extra images it lists. For caiman the recovery is `vendor_boot.img` flashed to `vendor_boot`, with `boot.img`, `dtbo.img` and `vendor_kernel_boot.img` as extras. If Lineage starts listing an extra image the shipped recipes have no input for, add an optional `extra_<partition>` input and a `flash` step for it.
    - Google: factory image instructions and `flash-all` usage.
 3. Re-test package detection on a current release of each profiled ROM: drop the zip on the Flashing tab and confirm the type and target device are right. Projects change zip layouts quietly. If one changed, add a fixture zip that copies the new layout to `tests/conftest.py` and fix `deadboot/packages.py`.
 4. Re-check the shipped recipes in `data/recipes/` against the current LineageOS, GrapheneOS and MindTheGapps steps. If Lineage changes its recovery flow, the recipe changes with it.
+5. Whenever you change a shipped recipe, add the old file's SHA-256 (`git show HEAD:data/recipes/<file> | sha256sum`) to `SHIPPED_BEFORE` in `deadboot/recipes.py`. That is how unedited copies in users' recipes folders get updated; edited copies are never touched.
 
 ## 4. Google developer verification
 

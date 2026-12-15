@@ -1,5 +1,19 @@
 # Changes
 
+2026.12.15 - Bug fix
+
+* LineageOS recipes and the Flashing tab now handle A/B phones with no recovery partition (Pixels such as the Pixel 6 Pro raven and Pixel 9 Pro caiman, and many other A/B phones). Lineage ships no recovery.img for these. The recovery is boot.img or vendor_boot.img, and the install page says to flash it, not boot it
+* New recipe action install_recovery: boots the image once if the phone has a recovery partition (the old behavior), otherwise flashes it to the active slot and reboots to recovery. A vendor_boot.img goes to vendor_boot, a boot.img or recovery.img to boot. The target comes from the image header, not the filename
+* Asks the bootloader for has-slot:recovery, partition-size:recovery and partition-type:recovery to tell whether a recovery partition exists
+* An image with no ANDROID! or VNDRBOOT header is refused before anything is written, and recipe precheck refuses it too
+* Recipe inputs marked optional can be left empty. Any step that uses an empty optional input is skipped, with a note in the plan and the log
+* LineageOS + MindTheGapps and LineageOS for microG gain optional extra images (boot, dtbo, vendor_boot, vendor_kernel_boot, vbmeta), flashed before the recovery, matching "Flashing additional partitions" on Lineage's install pages
+* Flashing tab: "Boot recovery image once" is now "Start recovery image". It says up front whether it will boot or flash, using the getvar all already read, and records the flash so relocking is refused afterwards
+* Shipped recipe copies in the recipes folder that were never edited are replaced with the new versions on next start. Edited copies are left alone
+* The LineageOS profile checklist names all three recovery file types
+
+Reasons for changes: deADBoot required a recovery image to boot with fastboot boot. On A/B devices without a recovery partition, Lineage provides boot.img or vendor_boot.img instead, and a vendor_boot image can't be started with fastboot boot at all, so the Lineage recipes could not install on a Pixel 6 or newer. See https://wiki.lineageos.org/devices/raven/install/ and https://wiki.lineageos.org/devices/caiman/install/.
+
 2026.11.12 - Build fix
 
 * The window-width test measures in characters of real text: it times a sample sentence in the font in use and divides by that. Limits: 300 characters for the window, 250 for any tab

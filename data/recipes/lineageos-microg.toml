@@ -5,7 +5,7 @@ devices = []
 
 [[inputs]]
 id = "recovery"
-label = "Recovery image from the same LineageOS for microG build"
+label = "Recovery from the same LineageOS for microG build (recovery.img, boot.img or vendor_boot.img)"
 kind = "file"
 
 [[inputs]]
@@ -13,6 +13,38 @@ id = "rom"
 label = "LineageOS for microG zip (download.lineage.microg.org)"
 kind = "package"
 hash = true
+
+# A/B devices without a recovery partition (Pixels and many others) list extra images
+# under "Flashing additional partitions" on the device's install page. Fill in only the ones it lists.
+[[inputs]]
+id = "extra_boot"
+label = "Extra image: boot.img, only if the install page lists it under additional partitions"
+kind = "file"
+optional = true
+
+[[inputs]]
+id = "extra_dtbo"
+label = "Extra image: dtbo.img, only if the install page lists it"
+kind = "file"
+optional = true
+
+[[inputs]]
+id = "extra_vendor_boot"
+label = "Extra image: vendor_boot.img, only if the install page lists it under additional partitions"
+kind = "file"
+optional = true
+
+[[inputs]]
+id = "extra_vendor_kernel_boot"
+label = "Extra image: vendor_kernel_boot.img, only if the install page lists it"
+kind = "file"
+optional = true
+
+[[inputs]]
+id = "extra_vbmeta"
+label = "Extra image: vbmeta.img, only if the install page lists it"
+kind = "file"
+optional = true
 
 [[steps]]
 action = "note"
@@ -23,7 +55,38 @@ action = "reboot"
 to = "bootloader"
 
 [[steps]]
-action = "boot_image"
+action = "flash"
+partition = "boot"
+image = "{extra_boot}"
+
+[[steps]]
+action = "flash"
+partition = "dtbo"
+image = "{extra_dtbo}"
+
+[[steps]]
+action = "flash"
+partition = "vendor_boot"
+image = "{extra_vendor_boot}"
+
+[[steps]]
+action = "flash"
+partition = "vendor_kernel_boot"
+image = "{extra_vendor_kernel_boot}"
+
+[[steps]]
+action = "flash"
+partition = "vbmeta"
+image = "{extra_vbmeta}"
+
+[[steps]]
+action = "reboot"
+to = "bootloader"
+
+# Boots the recovery once if the phone has a recovery partition. Otherwise flashes it to boot
+# (or vendor_boot, for a vendor_boot.img) and reboots to recovery.
+[[steps]]
+action = "install_recovery"
 image = "{recovery}"
 
 [[steps]]

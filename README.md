@@ -151,7 +151,9 @@ A recipe is a TOML file in `~/.local/share/deadboot/recipes/` (Windows: `%LOCALA
 
 Running one asks for every input up front, checks all of them (device match, hashes, signatures, battery, bootloader state, fastboot version), shows the whole plan with every command, and asks for one typed confirmation. Any failed step stops the run; you can resume from it once fixed. The guardrails still apply inside a recipe.
 
-Step actions: `reboot`, `flash`, `boot_image`, `sideload`, `flash_all`, `fastboot_update`, `install_apk`, `push`, `pull`, `debloat`, `shizuku_setup`, `magisk_root`, `set_active_slot`, `unlock`, `lock`, `wait`, `note`. The editor in the Recipes tab writes the same TOML you'd write by hand, and errors name the line.
+Step actions: `reboot`, `flash`, `boot_image`, `install_recovery`, `sideload`, `flash_all`, `fastboot_update`, `install_apk`, `push`, `pull`, `debloat`, `shizuku_setup`, `magisk_root`, `set_active_slot`, `unlock`, `lock`, `wait`, `note`. The editor in the Recipes tab writes the same TOML you'd write by hand, and errors name the line.
+
+`install_recovery` is for a ROM's recovery image. If the phone has a recovery partition, the image is booted once and nothing is written. A/B phones without one (Pixels and many others) carry recovery in `boot` or `vendor_boot`, so the image is flashed there on the active slot and the phone reboots to recovery. The target comes from the image header: a `vendor_boot.img` goes to `vendor_boot`, a `boot.img` or `recovery.img` goes to `boot`. An input marked `optional = true` can be left empty, and any step that uses it is skipped. The LineageOS recipes use that for the extra images an install page lists under additional partitions (boot, dtbo, vendor_boot, vendor_kernel_boot, vbmeta).
 
 Debloat lists live in `recipes/lists/`, one package per line, `#` for comments. A list runs without per-package questions, skips packages that aren't installed, and still refuses anything on the do-not-touch list.
 

@@ -249,7 +249,7 @@ class FlashTab(Tab):
         lay.addLayout(row)
         # recovery / sideload
         row = QHBoxLayout()
-        self.boot_rec_btn = self.gate(QPushButton("Boot recovery image &once..."), FB)
+        self.boot_rec_btn = self.gate(QPushButton("Start &recovery image..."), FB)
         self.wait_sl_btn = self.gate(QPushButton("&Wait for sideload mode"), ANY)
         self.sideload_btn = self.gate(QPushButton("&Sideload the ROM"), {"sideload", "recovery"})
         for w in (self.boot_rec_btn, self.wait_sl_btn, self.sideload_btn):
@@ -814,17 +814,47 @@ class FlashTab(Tab):
         self.run_ops(lambda o: o.fastboot_update(path, wipe), "fastboot update finished.", self.record_rom)
 
     def boot_recovery(self) -> None:
-        img = pick_file(self, "Recovery image from the same build as the ROM", "Images (*.img);;All files (*)")
+        img = pick_file(self, "Recovery from the same build as the ROM (recovery.img, boot.img or vendor_boot.img)",
+                        "Images (*.img);;All files (*)")
         if not img:
             return
         m = packages.match_device(packages.detect(Path(img)), self.codename())
         if m.blocked:
             warn(self, "Blocked", m.message)
             return
-        if not self.guard(f"Boot {Path(img).name} once (nothing is written)", f"fastboot boot {img}",
+        kind = packages.image_header_kind(Path(img))
+        if not kind:
+            warn(self, "Not a recovery image", f"{Path(img).name} has no Android boot or vendor_boot header. "
+                                               "Pick the recovery file from the ROM's download page.")
+            return
+        name = Path(img).name
+        has_rec = recovery_partition_known(self.dev.fastboot_vars if self.dev else {})
+        if kind == "vendor_boot":
+            action = f"Flash {name} to vendor_boot (active slot), then reboot to recovery"
+        elif has_rec is True:
+            action = f"Boot {name} once (nothing is written)"
+        elif has_rec is False:
+            action = (f"Flash {name} to boot (active slot), then reboot to recovery. This phone has no "
+                      "recovery partition; recovery lives in boot")
+        else:
+            action = f"Start {name}: boot it once if the phone has a recovery partition, otherwise flash it to boot"
+        done = "In recovery choose Apply update, Apply from ADB."
+        written: list[str] = []
+
+        def fn(o):
+            r, part = o.install_recovery(img)
+            if part:
+                written.append(part)
+            return r
+
+        def after():
+            if written:
+                self.state().record_partial_flash(f"recovery image to {written[0]}")
+
+        if not self.guard(action, self.plan_text(lambda o: o.install_recovery(img)[0]),
                           extra=[danger_lines_extra(m)]):
             return
-        self.run_ops(lambda o: o.boot_image(img), "Booted. In recovery choose Apply update, Apply from ADB.")
+        self.run_ops(fn, done, after)
 
     def wait_sideload(self) -> None:
         info(self, "Sideload", "On the phone, in recovery: Apply update, then Apply from ADB. deADBoot waits up to "
@@ -1236,6 +1266,18 @@ class FlashTab(Tab):
 class _SamsungDummy:
     serial = "download mode"
     confirm_name = "SAMSUNG"
+
+
+def recovery_partition_known(fastboot_vars: dict) -> bool | None:
+    """From a getvar all already read: does the phone have a recovery partition? None if unknown."""
+    if not fastboot_vars:
+        return None
+    keys = {k.lower() for k in fastboot_vars}
+    if any(k.startswith(("partition-size:recovery", "partition-type:recovery")) for k in keys):
+        return True
+    if any(k.startswith("partition-size:") for k in keys):
+        return False
+    return None
 
 
 def danger_lines_extra(m: packages.Match) -> str:
