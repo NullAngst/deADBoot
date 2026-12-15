@@ -45,9 +45,13 @@ def test_lineage_plan(runner):
     items = recipes.plan(r, {"recovery": "/f/recovery.img", "rom": "/f/lineage.zip", "gapps": "/f/mtg.zip"},
                          runner, "SER1")
     cmds = _plan_text(items)
+    # No extra images chosen: their flash steps are skipped. The recovery image is planned as a flash to boot,
+    # with a note that phones with a recovery partition only boot it once.
     assert cmds == [
         "adb -s SER1 reboot bootloader",
-        "fastboot -s SER1 boot /f/recovery.img",
+        "fastboot -s SER1 reboot bootloader",
+        "fastboot -s SER1 flash 'boot_<active slot>' /f/recovery.img",
+        "fastboot -s SER1 reboot recovery",
         "adb -s SER1 sideload /f/lineage.zip",
         "adb -s SER1 reboot recovery",
         "adb -s SER1 sideload /f/mtg.zip",

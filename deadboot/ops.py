@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import debloat as debloat_mod
-from . import hostplatform, parsers
+from . import hostplatform, packages, parsers
 from .runner import Command, Result, remote_quote
 
 ADB_MODES = {"device", "recovery", "sideload", "rescue"}
@@ -257,6 +257,61 @@ class DeviceOps:
 
     def boot_image(self, image: str) -> Result:
         return self.fastboot(["boot", image], writes=True)
+
+    def has_recovery_partition(self) -> bool | None:
+        """Ask the bootloader whether a recovery partition exists. None while planning.
+
+        Many A/B devices, Pixels included, have none: recovery lives in boot or vendor_boot. has-slot only
+        proves anything when it says yes, since some bootloaders answer no for partitions that don't exist."""
+        if self.planning:
+            return None
+        if (self.getvar("has-slot:recovery") or "").strip().lower() == "yes":
+            return True
+        for var in ("partition-size:recovery", "partition-type:recovery"):
+            if (self.getvar(var) or "").strip():
+                return True
+        return False
+
+    def install_recovery(self, image: str) -> tuple[Result, str]:
+        """Get the ROM's recovery running, starting from the bootloader.
+
+        Returns the result and the partition written ('' when the image was only booted).
+        - vendor_boot image: flashed to vendor_boot (active slot). fastboot boot can't start one.
+        - boot/recovery image, device has a recovery partition: booted once, nothing written.
+        - boot/recovery image, no recovery partition: flashed to boot (active slot), which is what
+          LineageOS's install pages say for these devices.
+        Flashing ends with a reboot to recovery that doesn't wait for adb, since recovery only
+        shows up to adb once Apply from ADB is chosen."""
+        kind = packages.image_header_kind(Path(image))
+        if not kind and not self.planning:
+            return Result(1, "", f"{Path(image).name} is not an Android boot, recovery or vendor_boot image "
+                                 "(no ANDROID! or VNDRBOOT header). Nothing was written."), ""
+        if kind == "vendor_boot":
+            part = "vendor_boot"
+            self.note("This is a vendor_boot image: it is flashed to vendor_boot, then the phone reboots to "
+                      "recovery.")
+        else:
+            has_rec = self.has_recovery_partition()
+            if has_rec is None:
+                self.note("If the phone has a recovery partition, the image is only booted once "
+                          f"(fastboot boot {image}) and the commands below don't run. Phones without one "
+                          "(A/B devices such as Pixels) carry recovery in boot, so it is flashed "
+                          "there:")
+            elif has_rec:
+                self.status("The phone has a recovery partition; booting the image once, nothing is written")
+                return self.boot_image(image), ""
+            else:
+                self.status("No recovery partition on this phone (recovery lives in boot); flashing the "
+                            "image to boot")
+            part = "boot"
+        r = self.flash(part, image, "active")
+        if not r.ok:
+            return r, ""
+        rb = self.reboot("recovery", wait=False)
+        if not rb.ok:
+            return Result(rb.code, r.out, f"{part} was flashed, but the reboot to recovery failed: "
+                                          f"{rb.text}"), part
+        return r, part
 
     def set_active_slot(self, slot: str) -> Result:
         if slot not in ("a", "b"):

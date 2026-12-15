@@ -262,6 +262,26 @@ def rollback_warning(pkg: PackageInfo, device_build_id: str, device_build_utc: s
     return ""
 
 
+BOOT_MAGIC = b"ANDROID!"          # boot.img and recovery.img
+VENDOR_BOOT_MAGIC = b"VNDRBOOT"   # vendor_boot.img
+
+
+def image_header_kind(path: Path) -> str:
+    """'boot' for a boot or recovery image, 'vendor_boot' for a vendor_boot image, '' for anything else.
+
+    Read from the first 8 bytes, never the filename. A recovery.img carries the same header as a boot.img."""
+    try:
+        with open(path, "rb") as fh:
+            magic = fh.read(8)
+    except OSError:
+        return ""
+    if magic == BOOT_MAGIC:
+        return "boot"
+    if magic == VENDOR_BOOT_MAGIC:
+        return "vendor_boot"
+    return ""
+
+
 def build_matches(pkg_build: str, device_build_id: str, device_incremental: str = "") -> bool:
     pb = pkg_build.lower()
     return bool(pb) and pb in {device_build_id.lower(), device_incremental.lower()}

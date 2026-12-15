@@ -23,6 +23,8 @@ ACTIONS: dict[str, tuple[set[str], set[str], str]] = {
     "reboot": ({"to"}, set(), "Reboot to system, bootloader, fastbootd, recovery or sideload"),
     "flash": ({"partition", "image"}, {"slots", "disable_verity"}, "Flash one partition"),
     "boot_image": ({"image"}, set(), "Boot an image once without flashing it"),
+    "install_recovery": ({"image"}, set(), "Start the ROM's recovery: boot it once if the phone has a recovery "
+                                           "partition, else flash it to boot or vendor_boot and reboot to it"),
     "sideload": ({"file"}, {"accept_unsigned"}, "adb sideload a zip from recovery"),
     "flash_all": ({"package"}, {"keep_data"}, "Run a factory image's own flash-all script"),
     "fastboot_update": ({"package"}, {"wipe"}, "fastboot update with an image zip"),
@@ -43,8 +45,8 @@ WAIT_STATES = {"sideload", "recovery", "bootloader", "fastbootd", "fastboot", "d
 INPUT_KINDS = {"file", "package", "apk", "signature", "allowed_signers", "folder"}
 TOP_KEYS = {"name", "description", "rom_profile", "devices", "inputs", "steps"}
 INPUT_KEYS = {"id", "label", "kind", "hash", "optional"}
-FLASHING = {"flash", "boot_image", "sideload", "flash_all", "fastboot_update", "magisk_root", "set_active_slot",
-            "unlock", "lock"}
+FLASHING = {"flash", "boot_image", "install_recovery", "sideload", "flash_all", "fastboot_update", "magisk_root",
+            "set_active_slot", "unlock", "lock"}
 NAMED_SOURCES = {"shizuku", "droidify", "obtainium", "installwithoptions", "magisk"}
 _PLACEHOLDER = re.compile(r"\{([A-Za-z0-9_\-]+)\}")
 
@@ -205,15 +207,35 @@ def load_all(directory: Path | None = None) -> tuple[list[Recipe], list[str]]:
     return out, errors
 
 
+# SHA-256 of earlier shipped versions of example recipes. A copy in the user's folder that still matches
+# one of these was never edited, so install_examples replaces it with the current version. Add the old
+# hash here whenever a shipped recipe changes.
+SHIPPED_BEFORE: dict[str, set[str]] = {
+    # 2026.12.15: the LineageOS recipes only booted a recovery.img, which A/B devices without a recovery
+    # partition don't get.
+    "lineageos-mindthegapps.toml": {"28149a875069508c60fda6951eb2c4aa5f67d09bc7d33dfd2d8a2c5f43c11e52"},
+    "lineageos-microg.toml": {"2aaf90108fa6587ba4f6348c104c76d6df136a9399f28eef7957942dcfad3acc"},
+}
+
+
+def _unedited_old_copy(target: Path, rel: str) -> bool:
+    old = SHIPPED_BEFORE.get(rel)
+    return bool(old) and target.is_file() and downloads.sha256_file(target) in old
+
+
 def install_examples(force: bool = False) -> int:
-    """Copy shipped recipes and lists into the user's recipes folder on first run. Never overwrites."""
+    """Copy shipped recipes and lists into the user's recipes folder on first run.
+
+    Never overwrites a file the user has edited. A copy that is byte-identical to an older shipped
+    version is updated."""
     src = hostplatform.data_resource("recipes")
     dst = hostplatform.recipes_dir()
     copied = 0
     for f in src.rglob("*"):
         if f.is_file():
-            target = dst / f.relative_to(src)
-            if force or not target.exists():
+            rel = f.relative_to(src)
+            target = dst / rel
+            if force or not target.exists() or _unedited_old_copy(target, rel.as_posix()):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, target)
                 copied += 1
@@ -277,10 +299,25 @@ def _ok(r) -> tuple[bool, str]:
     return (r.ok, "" if r.ok else (r.err or r.out or f"exit code {r.code}").strip()[-600:])
 
 
+def skipped_inputs(ctx: Context, step: dict) -> list[str]:
+    """Optional inputs this step needs that were left empty. A step that needs one is skipped."""
+    optional = {i["id"] for i in ctx.recipe.inputs if i.get("optional")}
+    out = []
+    for value in step.values():
+        if isinstance(value, str):
+            out += [r for r in _PLACEHOLDER.findall(value) if r in optional and not ctx.inputs.get(r)]
+    return out
+
+
 def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
     ops = ctx.ops
     ops.step_no = index
     a = step["action"]
+    missing = skipped_inputs(ctx, step)
+    if missing:
+        labels = {i["id"]: i.get("label") or i["id"] for i in ctx.recipe.inputs}
+        ops.note(f"Skipped ({a}): no file chosen for {', '.join(labels[m] for m in missing)}")
+        return True, ""
     if a == "reboot":
         return _ok(ops.reboot(step["to"]))
     if a == "flash":
@@ -290,6 +327,11 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
                              bool(step.get("disable_verity"))))
     if a == "boot_image":
         return _ok(ops.boot_image(ctx.path(step["image"])))
+    if a == "install_recovery":
+        r, written = ops.install_recovery(ctx.path(step["image"]))
+        if written and ctx.state is not None and not ops.planning:
+            ctx.state.record_partial_flash(f"recovery image to {written} from a recipe")
+        return _ok(r)
     if a == "sideload":
         r = ops.sideload(ctx.path(step["file"]), bool(step.get("accept_unsigned")))
         if r.ok and ctx.state is not None and not ops.planning and ctx.profile is not None \
@@ -593,6 +635,14 @@ def precheck(recipe: Recipe, inputs: dict[str, str], hashes: dict[str, str], ops
                 elif m.checked_by != "metadata":
                     pc.warnings.append(f"{inp['id']}: {m.message}")
                 pc.warnings += [f"{inp['id']}: {w}" for w in m.warnings]
+    for step in recipe.steps:
+        if step["action"] != "install_recovery":
+            continue
+        m = _PLACEHOLDER.fullmatch(step["image"].strip())
+        val = inputs.get(m.group(1), "") if m else ""
+        if val and Path(val).is_file() and not packages.image_header_kind(Path(val)):
+            pc.problems.append(f"{m.group(1)}: {Path(val).name} is not an Android boot, recovery or vendor_boot "
+                               "image. Pick the recovery file from the ROM's download page.")
     min_fb = getattr(profile, "min_fastboot", "") if profile is not None else ""
     if min_fb and recipe.flashes and not parsers.version_at_least(fastboot_version, min_fb):
         pc.problems.append(f"This ROM needs fastboot {min_fb} or newer; found {parsers.version_str(fastboot_version)}. "
@@ -604,7 +654,8 @@ def precheck(recipe: Recipe, inputs: dict[str, str], hashes: dict[str, str], ops
             pc.problems.append(f"Battery is at {battery}%, below the {threshold}% flash threshold.")
         actions = [s["action"] for s in recipe.steps]
         if lock_state == "locked" and "unlock" not in actions and any(
-                a in actions for a in ("flash", "flash_all", "fastboot_update", "boot_image", "magisk_root")):
+                a in actions for a in ("flash", "flash_all", "fastboot_update", "boot_image", "install_recovery",
+                                       "magisk_root")):
             pc.problems.append("The bootloader is locked and the recipe has no unlock step.")
     if profile is not None and getattr(profile, "verify", "") == "ssh-keygen" and verify_signature:
         sig = next((inputs.get(i["id"]) for i in recipe.inputs if i.get("kind") == "signature"), "")

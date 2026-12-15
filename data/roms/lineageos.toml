@@ -12,8 +12,8 @@ root_supported = true
 checklist = [
   "The LineageOS zip for <codename>, from the builds page.",
   "Its SHA-256, shown on the builds page next to the file.",
-  "Lineage Recovery (recovery.img, or boot.img on some devices) from the SAME build.",
-  "Any extra images the device's install page lists (dtbo, vendor_boot, vbmeta), same build.",
+  "Lineage Recovery from the SAME build: recovery.img, boot.img or vendor_boot.img, whichever the install page names. Phones with no recovery partition get it flashed to boot or vendor_boot.",
+  "Any extra images the install page lists under additional partitions (boot, dtbo, vendor_boot, vendor_kernel_boot, vbmeta), same build.",
   "Optional: a Google apps package (MindTheGapps) for the matching Android version.",
 ]
 
