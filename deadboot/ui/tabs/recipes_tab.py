@@ -217,11 +217,11 @@ class StepEditor(QDialog):
         self.profile.setCurrentIndex(max(0, self.profile.findData(recipe.rom_profile)))
         self.devices = QLineEdit(", ".join(recipe.devices))
         self.devices.setPlaceholderText("Codenames, comma separated. Empty means any device the files match.")
-        self.inputs = QPlainTextEdit("\n".join(
-            f"{i['id']} | {i.get('label', '')} | {i.get('kind', 'file')}" for i in recipe.inputs))
+        self.inputs = QPlainTextEdit("\n".join(recipes.format_input_line(i) for i in recipe.inputs))
         self.inputs.setPlaceholderText("One input per line: id | label | kind (file, package, apk, signature, "
-                                       "allowed_signers, folder)")
-        self.inputs.setMaximumHeight(90)
+                                       "allowed_signers, folder) | optional. Leave off optional for a required "
+                                       "input. Steps that use an empty optional input are skipped.")
+        self.inputs.setMaximumHeight(150)
         form.addRow("Name", self.name)
         form.addRow("Description", self.desc)
         form.addRow("ROM profile", self.profile)
@@ -330,16 +330,7 @@ class StepEditor(QDialog):
             self.list.item(r).setText(f"{step['action']}  {extra}")
 
     def save(self) -> None:
-        inputs = []
-        for line in self.inputs.toPlainText().splitlines():
-            parts = [p.strip() for p in line.split("|")]
-            if parts and parts[0]:
-                inp = {"id": parts[0]}
-                if len(parts) > 1 and parts[1]:
-                    inp["label"] = parts[1]
-                if len(parts) > 2 and parts[2]:
-                    inp["kind"] = parts[2]
-                inputs.append(inp)
+        inputs = recipes.parse_input_lines(self.inputs.toPlainText(), self.recipe.inputs)
         r = recipes.Recipe(name=self.name.text().strip(), path=self.recipe.path, description=self.desc.text().strip(),
                            rom_profile=self.profile.currentData() or "",
                            devices=[d.strip() for d in self.devices.text().split(",") if d.strip()],

@@ -1,5 +1,14 @@
 # Changes
 
+2026.12.16 - Bug fix
+
+* The recipe editor kept only id, label and kind for each input and dropped everything else on save. A recipe saved from the editor lost `optional = true`, so the empty extra images in the LineageOS recipes blocked the run with "no file chosen". It also dropped a stored hash
+* Inputs box now reads and writes a fourth column: `id | label | kind | optional`. Stored hashes are carried over by input id
+* Parsing moved to recipes.py (`format_input_line`, `parse_input_lines`) with tests, so the editor no longer does it by hand
+* Inputs box is taller, since the LineageOS recipes now have eight inputs
+
+Reasons for changes: a recipe built from the LineageOS one in the editor refused to run on a Pixel 6 Pro without vendor_kernel_boot.img, an image raven's install page doesn't list. Recipes already saved from the editor keep the lost flags until they are edited again: add `| optional` to each extra image line and save.
+
 2026.12.15 - Bug fix
 
 * LineageOS recipes and the Flashing tab now handle A/B phones with no recovery partition (Pixels such as the Pixel 6 Pro raven and Pixel 9 Pro caiman, and many other A/B phones). Lineage ships no recovery.img for these. The recovery is boot.img or vendor_boot.img, and the install page says to flash it, not boot it

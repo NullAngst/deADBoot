@@ -145,3 +145,23 @@ def test_unedited_old_recipe_copy_is_updated(monkeypatch):
     target.write_text("# my own edits\n")                     # edited copies are never touched
     assert recipes.install_examples() == 0
     assert target.read_text() == "# my own edits\n"
+
+
+def test_editor_keeps_optional_and_hash():
+    """The recipe editor used to drop optional (and hash) on save, so extras became required."""
+    r = _shipped("lineageos-mindthegapps")
+    shown = [recipes.format_input_line(i) for i in r.inputs]
+    assert "extra_dtbo | Extra image: dtbo.img, only if the install page lists it | file | optional" in shown
+    assert not any(line.startswith("recovery |") and line.endswith("optional") for line in shown)
+    previous = [dict(i) for i in r.inputs]
+    previous[0]["hash"] = "ab" * 32
+    back = recipes.parse_input_lines("\n".join(shown), previous)
+    assert back == previous
+
+
+def test_editor_optional_column_parsing():
+    back = recipes.parse_input_lines("a | A | file | optional\nb | B | file\nc\n\n | no id\nd | D | apk | yes\n")
+    assert back == [{"id": "a", "label": "A", "kind": "file", "optional": True},
+                    {"id": "b", "label": "B", "kind": "file"},
+                    {"id": "c"},
+                    {"id": "d", "label": "D", "kind": "apk", "optional": True}]
