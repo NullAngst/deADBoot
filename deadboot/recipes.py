@@ -117,6 +117,36 @@ def _top_line(text: str, key: str) -> int:
     return 0
 
 
+def format_input_line(inp: dict) -> str:
+    """One input as the recipe editor shows it: id | label | kind, plus | optional when set."""
+    line = f"{inp['id']} | {inp.get('label', '')} | {inp.get('kind', 'file')}"
+    return line + " | optional" if inp.get("optional") else line
+
+
+def parse_input_lines(text: str, previous: list[dict] | None = None) -> list[dict]:
+    """Read the recipe editor's input lines back into inputs.
+
+    A fourth column of "optional" marks the input optional. A stored hash isn't shown in the editor, so it
+    is carried over from the input with the same id in previous."""
+    old = {i["id"]: i for i in previous or []}
+    inputs = []
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if not parts or not parts[0]:
+            continue
+        inp: dict = {"id": parts[0]}
+        if len(parts) > 1 and parts[1]:
+            inp["label"] = parts[1]
+        if len(parts) > 2 and parts[2]:
+            inp["kind"] = parts[2]
+        if len(parts) > 3 and parts[3].lower() in ("optional", "yes", "true"):
+            inp["optional"] = True
+        if old.get(parts[0], {}).get("hash"):
+            inp["hash"] = old[parts[0]]["hash"]
+        inputs.append(inp)
+    return inputs
+
+
 def validate(raw: dict, text: str = "", source: str = "recipe") -> Recipe:
     def err(msg: str, line: int = 0) -> RecipeError:
         return RecipeError(f"{source}{f', line {line}' if line else ''}: {msg}")
