@@ -31,6 +31,52 @@ VISIBLE_WAIT_S = 30        # a phone that just rebooted can take this long to sh
 GONE_WAIT_S = 20           # how long a rebooting phone can take to drop off USB
 SETTLE_S = 2.0             # pause after a phone reappears in fastboot, before the next command
 CONFIRM_WAIT_S = 300       # time to answer the unlock or lock prompt on the phone
+INSTALL_WAIT_S = 900       # after a sideload transfer, how long the phone may take to finish installing
+RECOVERY_SEEN_S = 90       # after rebooting to recovery, how long to look for it before trusting the reboot
+
+UNLOCK_PROMPT = """The phone is asking whether to unlock the bootloader.
+
+1. Look at the phone. It shows a warning about unlocking the bootloader.
+2. Press volume up or volume down until "Unlock the bootloader" is highlighted.
+3. Press the power button once to select it.
+4. The phone erases itself and comes back to the bootloader screen. That can take a minute.
+
+deADBoot checks every few seconds and carries on by itself once the bootloader says it is unlocked. \
+It waits up to 5 minutes. If you pick "Do not unlock", the step fails and you can Resume later."""
+
+LOCK_PROMPT = """The phone is asking whether to lock the bootloader again.
+
+1. Look at the phone. It shows a warning about locking the bootloader.
+2. Press volume up or volume down until "Lock the bootloader" is highlighted.
+3. Press the power button once to select it.
+4. The phone erases itself and comes back to the bootloader screen.
+
+deADBoot checks every few seconds and carries on by itself once the bootloader says it is locked. \
+It waits up to 5 minutes."""
+
+RECOVERY_HIDDEN_PROMPT = """deADBoot can't see the phone right now. That is normal in Lineage Recovery and most other \
+recoveries: they keep adb off on their main menu. This step needs you to reboot recovery from the phone.
+
+1. On the phone, in recovery, tap the back arrow (top left) until you are on the main menu: the screen \
+with Apply update, Factory reset and Advanced. The volume keys move and power selects if touch doesn't work.
+2. Tap Advanced.
+3. Tap Reboot to recovery.
+4. Wait for the phone to come back to the recovery main menu.
+5. Click Continue here.
+
+Why: after installing a ROM on an A/B phone, rebooting into recovery switches recovery to the slot the ROM \
+went to. Add-ons such as MindTheGapps installed without that reboot can land on the wrong slot."""
+
+SIDELOAD_PROMPT = """deADBoot is sending {name} to the phone.
+
+1. Leave the phone alone and keep the cable plugged in.
+2. The progress often stops around 47%. That is normal: the phone only reads the parts it needs.
+3. If the phone says "Signature verification failed" and asks whether to install anyway, tap Yes. \
+Add-ons such as MindTheGapps aren't signed with the ROM's key, so that warning is expected for them. \
+Don't say Yes for the ROM itself.
+4. Wait until the phone says "Install completed with status 0", or goes back to the recovery menu.
+
+deADBoot carries on by itself once the phone has finished and left sideload mode."""
 SHIZUKU_PKG = "moe.shizuku.privileged.api"
 PLAY_PKG = "com.android.vending"
 BOOTLOADER_ONLY = {"bootloader", "radio", "abl", "xbl", "tz"}
@@ -72,6 +118,8 @@ class DeviceOps:
         self.step_no = -1
         self.mode_hint = mode_hint     # planning: the mode we assume the device is in
         self.on_status: Callable[[str], None] | None = None
+        self.on_prompt: Callable[[str], None] | None = None       # show "do this on the phone" instructions
+        self.on_prompt_done: Callable[[], None] | None = None
 
     # ------------------------------------------------------------ plumbing
 
@@ -81,6 +129,20 @@ class DeviceOps:
         if self.on_status:
             self.on_status(text)
         self.runner.line.emit(f"# {text}")
+
+    def prompt(self, text: str) -> None:
+        """Instructions for the person while a step waits on the phone. Also goes to the log."""
+        if self.planning:
+            return
+        for line in text.splitlines():
+            if line.strip():
+                self.runner.line.emit(f"# {line}")
+        if self.on_prompt:
+            self.on_prompt(text)
+
+    def prompt_done(self) -> None:
+        if not self.planning and self.on_prompt_done:
+            self.on_prompt_done()
 
     def note(self, text: str, kind: str = "note") -> None:
         if self.planning:
@@ -212,6 +274,19 @@ class DeviceOps:
                 return st
             self.cancel.wait(1.5)
 
+    def wait_left(self, mode: str, timeout: float) -> bool:
+        """Wait until the phone is no longer in this mode (gone, or in any other mode)."""
+        if self.planning:
+            return True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.cancel.is_set():
+                return False
+            if self.state() != mode:
+                return True
+            self.cancel.wait(2)
+        return False
+
     def wait_gone(self, timeout: float = GONE_WAIT_S) -> bool:
         """Wait until the phone drops off USB, as it does when it starts rebooting."""
         if self.planning:
@@ -256,6 +331,8 @@ class DeviceOps:
                     "fastbootd": ["reboot", "fastboot"], "recovery": ["reboot", "recovery"],
                     "sideload": ["reboot", "sideload"]}[to]
             res = self.adb(args, writes=True)
+        if res.ok and wait and to == "recovery":
+            return self._wait_recovery(res, mode)
         if res.ok and wait:
             target = {"system": "device"}.get(to, to)
             if target == mode:
@@ -268,23 +345,51 @@ class DeviceOps:
                 self.cancel.wait(SETTLE_S)
         return res
 
+    def _wait_recovery(self, res: Result, mode: str) -> Result:
+        """After a reboot to recovery. Many recoveries (Lineage Recovery among them) keep adb off on their
+        main menu, so the phone can be in recovery and still invisible. Trust the reboot once the phone was
+        seen going down."""
+        if self.planning:
+            self.mode_hint = "recovery"
+            return res
+        went_down = self.wait_gone()
+        if not went_down and mode == "recovery":
+            return Result(1, res.out, "The phone didn't go down after the reboot command. Reboot it to recovery "
+                                      "from its own menu, then Resume.")
+        self.status("Waiting for the phone to come up in recovery")
+        deadline = time.monotonic() + RECOVERY_SEEN_S
+        while time.monotonic() < deadline:
+            if self.cancel.is_set():
+                return Result(-15, "", "cancelled")
+            if self.state() in ("recovery", "sideload"):
+                return res
+            self.cancel.wait(1.5)
+        if went_down:
+            self.status("The phone rebooted and should be in recovery now. Recovery keeps adb off on its main "
+                        "menu, so deADBoot can't see it there. That is normal; the next step says what to pick.")
+            return res
+        return Result(1, res.out, "The phone didn't reboot into recovery. Reboot it to recovery from its own "
+                                  "menu, then Resume.")
+
     def _wait_lock_state(self, want: str, verb: str) -> Result:
         """After flashing unlock or lock: wait for the person to answer the prompt on the phone."""
         if self.planning:
             self.note(f"Waits up to {CONFIRM_WAIT_S // 60} minutes for you to confirm the {verb} on the phone")
             return Result(0, "", "", dry=True)
-        self.status(f"Confirm the {verb} on the phone: volume keys to choose, power to select. "
-                    f"Waiting up to {CONFIRM_WAIT_S // 60} minutes.")
-        deadline = time.monotonic() + CONFIRM_WAIT_S
-        while time.monotonic() < deadline:
-            if self.cancel.is_set():
-                return Result(-15, "", "cancelled")
-            if self.lock_state() == want:
-                self.status(f"Bootloader is {want}")
-                if self.state() in FASTBOOT_MODES:
-                    self.cancel.wait(SETTLE_S)
-                return Result(0, f"bootloader {want}", "")
-            self.cancel.wait(3)
+        self.prompt(UNLOCK_PROMPT if want == "unlocked" else LOCK_PROMPT)
+        try:
+            deadline = time.monotonic() + CONFIRM_WAIT_S
+            while time.monotonic() < deadline:
+                if self.cancel.is_set():
+                    return Result(-15, "", "cancelled")
+                if self.lock_state() == want:
+                    self.status(f"Bootloader is {want}")
+                    if self.state() in FASTBOOT_MODES:
+                        self.cancel.wait(SETTLE_S)
+                    return Result(0, f"bootloader {want}", "")
+                self.cancel.wait(3)
+        finally:
+            self.prompt_done()
         return Result(1, "", f"The bootloader still isn't {want} after {CONFIRM_WAIT_S // 60} minutes. If the "
                              f"phone is showing the {verb} prompt, answer it there, then Resume. If you chose "
                              f"not to {verb}, Abandon.")
@@ -448,11 +553,23 @@ class DeviceOps:
         if accept_unsigned:
             self.note("Recovery may warn the package is not signed with its key. That is expected for "
                       "Google apps packages and Magisk: choose Yes on the phone.")
-        r = self.adb(["sideload", zip_path], writes=True, timeout=None)
-        if not self.planning and not r.ok and "Total xfer" in r.text:
-            # Some recoveries close the connection after a successful transfer; adb then exits non-zero.
-            return Result(0, r.out, r.err)
-        return r
+        self.prompt(SIDELOAD_PROMPT.format(name=Path(zip_path).name))
+        try:
+            r = self.adb(["sideload", zip_path], writes=True, timeout=None)
+            if not self.planning and not r.ok and "Total xfer" in r.text:
+                # Some recoveries close the connection after a successful transfer; adb then exits non-zero.
+                r = Result(0, r.out, r.err)
+            if self.planning:
+                self.note("Then waits for the phone to finish installing and leave sideload mode")
+            elif r.ok:
+                # adb is done once the phone stops reading, but the phone is still installing. A reboot sent
+                # now would land mid-install.
+                self.status("Transfer finished. Waiting for the phone to finish installing")
+                if not self.wait_left("sideload", INSTALL_WAIT_S):
+                    self.status("The phone is still in sideload mode. Carrying on.")
+            return r
+        finally:
+            self.prompt_done()
 
     # ------------------------------------------------------------ apps
 

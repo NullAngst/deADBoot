@@ -91,7 +91,14 @@ image = "{recovery}"
 
 [[steps]]
 action = "wait"
-message = "In recovery: Factory reset, Format data, then Apply update, Apply from ADB"
+message = """The phone is booting into Lineage Recovery. Next, erase the phone and open sideload mode.
+
+1. Wait for the Lineage Recovery main menu: the screen with Apply update, Factory reset and Advanced.
+2. Tap Factory reset, then Format data / factory reset, then Format data. This erases everything on the phone.
+3. When it finishes, tap the back arrow (top left) to return to the main menu.
+4. Tap Apply update, then Apply from ADB.
+
+Touch works in Lineage Recovery. If it doesn't, the volume keys move and power selects."""
 until = "sideload"
 
 [[steps]]

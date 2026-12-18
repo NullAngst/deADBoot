@@ -24,19 +24,21 @@ message = "Unlocking wipes the phone. Pull your data before you run this."
 
 [[steps]]
 action = "wait"
-message = "On the phone: Settings, System, Developer options, turn on OEM unlocking. Then click Continue."
+message = """Before unlocking, turn on OEM unlocking on the phone.
+
+1. Open Settings, About phone, and tap Build number 7 times until it says you are a developer. Skip this if Developer options is already there.
+2. Go back to Settings, System, Developer options.
+3. Turn on OEM unlocking. The phone may ask for your PIN. If the switch is greyed out, this phone can't be unlocked (carrier models often can't): click Stop recipe.
+4. While you are there, check that USB debugging is on.
+5. Click Continue."""
 
 [[steps]]
 action = "reboot"
 to = "bootloader"
 
+# Shows what to press on the phone and waits up to 5 minutes for the answer.
 [[steps]]
 action = "unlock"
-
-[[steps]]
-action = "wait"
-message = "Confirm the unlock on the phone with the volume keys and power. It comes back to the bootloader."
-until = "bootloader"
 
 [[steps]]
 action = "flash_all"
@@ -44,16 +46,12 @@ package = "{package}"
 
 [[steps]]
 action = "wait"
-message = "Flashing is done. Leave the phone in the bootloader."
+message = "Flashing is done. The phone should be back on the bootloader screen. Leave it there: the next step relocks the bootloader."
 until = "bootloader"
 
+# Same for the relock.
 [[steps]]
 action = "lock"
-
-[[steps]]
-action = "wait"
-message = "Confirm the relock on the phone with the volume keys and power."
-until = "bootloader"
 
 [[steps]]
 action = "reboot"

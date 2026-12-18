@@ -14,6 +14,7 @@ from . import themes
 from .common import info, warn, wrap_long_labels
 from .devicemodel import DeviceModel
 from .dialogs import SettingsDialog, UsbHelpDialog, WirelessDialog, fetch_platform_tools, fetch_scrcpy
+from .phoneprompt import PhonePrompt
 from .tabs.apps import AppsTab
 from .tabs.backup import BackupTab
 from .tabs.diagnostics import DiagnosticsTab
@@ -215,6 +216,7 @@ class MainWindow(QMainWindow):
 
         # ------------------------------------------------ devices
         self.app.devices = DeviceModel(self.app, self)
+        self.app.prompt = PhonePrompt(self)
         self.app.devices.changed.connect(self.devices_changed)
         self.app.devices.device_updated.connect(self.device_updated)
         self.app.devices.windows_driver_hint.connect(self.windows_hint)
