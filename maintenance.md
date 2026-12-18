@@ -68,6 +68,8 @@ Only run a real unlock or full flash if you're planning one anyway. Otherwise ti
 
 1. Confirm the Windows platform-tools and scrcpy downloads, the Google USB Driver page (`https://developer.android.com/studio/run/win-usb`), Google's OEM driver list and Zadig (`https://zadig.akeo.ie/`) still load.
 2. If a Windows machine is handy: download the release EXE, check its SHA-256, run it, connect the Pixel, and do one push, one pull and one APK install.
+3. With the Pixel in the bootloader and deADBoot open, run `fastboot devices` in a terminal a few times. It should list the phone nearly every time. If it doesn't, the device poller is holding the USB interface too often: raise `FASTBOOT_SLOW_POLLS` in `deadboot/ui/devicemodel.py`.
+4. If a recipe reboot fails on Windows with a new fastboot error that only means the phone dropped off USB, add its wording to `USB_DROPPED` in `deadboot/ops.py`.
 
 ## 8. Wrap up
 

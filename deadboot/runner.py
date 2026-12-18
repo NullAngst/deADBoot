@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shlex
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,13 @@ from .actionlog import ActionLog
 
 SERIAL_FLAG = {"adb": ["-s"], "fastboot": ["-s"], "scrcpy": ["--serial"]}
 DEVICE_TOOLS = {"adb", "fastboot", "heimdall", "scrcpy", "script"}
+# Tools that open the phone's fastboot USB interface. flash-all scripts run fastboot themselves.
+FASTBOOT_TOOLS = {"fastboot", "script"}
+# Background polls leave fastboot alone for this long after a foreground fastboot command finished, so they
+# don't land between the steps of a job. Only one process can hold the interface at a time (always on
+# Windows, and while a command runs on Linux), so a poll that slips in makes the job's next command fail.
+FASTBOOT_QUIET_S = 10.0
+BUSY = 75     # exit code of a background fastboot command that was skipped because fastboot was in use
 
 
 class ToolMissing(RuntimeError):
@@ -76,6 +84,9 @@ class Runner(QObject):
         self.log = log or ActionLog()
         self.dry_run = False
         self._streams: set[QProcess] = set()
+        self._fastboot_lock = threading.RLock()
+        self._fastboot_running = 0
+        self._fastboot_last = 0.0
 
     # ------------------------------------------------------------ building
 
@@ -129,8 +140,36 @@ class Runner(QObject):
         if cmd.tool in DEVICE_TOOLS or cmd.serial:
             self.log.write(cmd.serial or "", shown, result)
 
+    def fastboot_in_use(self) -> bool:
+        """A foreground fastboot command is running, or finished less than FASTBOOT_QUIET_S ago."""
+        return self._fastboot_running > 0 or time.monotonic() - self._fastboot_last < FASTBOOT_QUIET_S
+
     def run_blocking(self, cmd: Command, on_line: Callable[[str], None] | None = None,
-                     cancel: threading.Event | None = None, quiet: bool = False) -> Result:
+                     cancel: threading.Event | None = None, quiet: bool = False,
+                     background: bool = False) -> Result:
+        """Run a command and wait for it. Fastboot commands never overlap.
+
+        background=True is for polls: if fastboot is in use the command is skipped and returns BUSY, and it
+        doesn't count as use itself."""
+        if cmd.tool not in FASTBOOT_TOOLS:
+            return self._run(cmd, on_line, cancel, quiet)
+        if background:
+            if self.fastboot_in_use() or not self._fastboot_lock.acquire(blocking=False):
+                return Result(BUSY, "", "fastboot is in use by another operation")
+            try:
+                return self._run(cmd, on_line, cancel, quiet)
+            finally:
+                self._fastboot_lock.release()
+        with self._fastboot_lock:
+            self._fastboot_running += 1
+            try:
+                return self._run(cmd, on_line, cancel, quiet)
+            finally:
+                self._fastboot_running -= 1
+                self._fastboot_last = time.monotonic()
+
+    def _run(self, cmd: Command, on_line: Callable[[str], None] | None,
+             cancel: threading.Event | None, quiet: bool) -> Result:
         shown = self.display(cmd)
         if self.dry_run and cmd.writes:
             self.line.emit(f"[dry-run] $ {shown}")

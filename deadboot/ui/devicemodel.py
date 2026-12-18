@@ -2,6 +2,11 @@
 
 Refreshes on a timer and on USB hotplug (Linux: a watch on /dev/bus/usb).
 Polls never overlap: a new poll starts only after the last one finished.
+
+Fastboot polling is kept light, since every fastboot call opens the phone's USB interface and only one
+process can hold it. Polls skip fastboot while a job is using it, ask is-userspace once per appearance,
+and only re-check fastboot every FASTBOOT_SLOW_POLLS polls once a phone is sitting in fastboot, so
+fastboot run outside deADBoot can reach the phone.
 """
 
 from __future__ import annotations
@@ -12,7 +17,9 @@ from dataclasses import dataclass, field
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
 
 from .. import hostplatform, parsers
-from ..runner import Command, remote_quote
+from ..runner import BUSY, Command, remote_quote
+
+FASTBOOT_SLOW_POLLS = 5    # with a phone already in fastboot, re-check fastboot on every 5th poll
 
 STATE_LABELS = {
     "device": "ready", "unauthorized": "unauthorized", "offline": "offline", "recovery": "recovery",
@@ -73,6 +80,9 @@ class DeviceModel(QObject):
         self.devices: dict[str, DeviceInfo] = {}
         self._polling = False
         self._details_pending: set[str] = set()
+        self._details_retry: set[str] = set()
+        self._userspace: dict[str, bool] = {}      # fastboot serial -> is fastbootd, asked once per appearance
+        self._ticks = 0
         self._win_ticks = 0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -96,33 +106,57 @@ class DeviceModel(QObject):
             return
         self._polling = True
 
+        self._ticks += 1
+        in_fastboot = any(d.source == "fastboot" for d in self.devices.values())
+        check_fastboot = self.app.tools.available("fastboot") and \
+            (not in_fastboot or self._ticks % FASTBOOT_SLOW_POLLS == 0)
+        userspace = dict(self._userspace)
+
         def work(_w):
             runner = self.app.runner
             found: list[parsers.DeviceEntry] = []
             r = runner.run_blocking(Command("adb", ["devices", "-l"]), quiet=True)
             found += parsers.parse_adb_devices(r.out)
-            if self.app.tools.available("fastboot"):
-                r = runner.run_blocking(Command("fastboot", ["devices"]), quiet=True)
-                for d in parsers.parse_fastboot_devices(r.text):
-                    if d.state == "bootloader":
-                        v = runner.run_blocking(Command("fastboot", ["getvar", "is-userspace"], d.serial,
-                                                        timeout_s=5), quiet=True)
-                        if parsers.parse_getvar(v.text).get("is-userspace", "").lower() == "yes":
-                            d.state = "fastbootd"
-                    found.append(d)
+            fastboot_checked = False
+            if check_fastboot:
+                r = runner.run_blocking(Command("fastboot", ["devices"]), quiet=True, background=True)
+                if r.code != BUSY:
+                    fastboot_checked = True
+                    for d in parsers.parse_fastboot_devices(r.text):
+                        if d.state == "bootloader":
+                            if d.serial not in userspace:
+                                v = runner.run_blocking(Command("fastboot", ["getvar", "is-userspace"], d.serial,
+                                                                timeout_s=5), quiet=True, background=True)
+                                if v.code == BUSY:
+                                    fastboot_checked = False
+                                    break
+                                userspace[d.serial] = \
+                                    parsers.parse_getvar(v.text).get("is-userspace", "").lower() == "yes"
+                            if userspace[d.serial]:
+                                d.state = "fastbootd"
+                        found.append(d)
             if self.app.tools.available("heimdall"):
                 r = runner.run_blocking(Command("heimdall", ["detect"], timeout_s=8), quiet=True)
                 if r.ok and "Device detected" in r.text:
                     found.append(parsers.DeviceEntry("samsung-download", "download", source="heimdall"))
-            return found
+            return found, fastboot_checked, userspace
 
         self.app.jobs.run(work, self._poll_done, lambda e: self._poll_failed(e))
 
     def _poll_failed(self, _err: str) -> None:
         self._polling = False
 
-    def _poll_done(self, found: list) -> None:
+    def _poll_done(self, result: tuple) -> None:
         self._polling = False
+        found, fastboot_checked, userspace = result
+        if fastboot_checked:
+            present = {e.serial for e in found if e.source == "fastboot"}
+            self._userspace = {k: v for k, v in userspace.items() if k in present}
+        else:
+            # Fastboot wasn't asked this time: keep what it last showed instead of dropping those phones.
+            known = {e.serial for e in found}
+            found = list(found) + [parsers.DeviceEntry(d.serial, d.state, source="fastboot")
+                                   for d in self.devices.values() if d.source == "fastboot" and d.serial not in known]
         seen = set()
         changed = False
         for entry in found:
@@ -145,6 +179,10 @@ class DeviceModel(QObject):
                 changed = True
         if changed:
             self.changed.emit(list(self.devices.values()))
+        for serial in list(self._details_retry):
+            self._details_retry.discard(serial)
+            if serial in self.devices:
+                self._details(self.devices[serial])
         if hostplatform.IS_WINDOWS and not self.devices:
             self._win_ticks += 1
             if self._win_ticks % 8 == 1:
@@ -180,12 +218,19 @@ class DeviceModel(QObject):
                                                     serial, timeout_s=10), quiet=True)
                     info["su"] = bool(r.out.strip())
             else:
-                r = runner.run_blocking(Command("fastboot", ["getvar", "all"], serial, timeout_s=30), quiet=True)
-                info["vars"] = parsers.parse_getvar(r.text)
+                r = runner.run_blocking(Command("fastboot", ["getvar", "all"], serial, timeout_s=30), quiet=True,
+                                        background=True)
+                if r.code == BUSY:
+                    info["busy"] = True
+                else:
+                    info["vars"] = parsers.parse_getvar(r.text)
             return info
 
         def done(info: dict) -> None:
             self._details_pending.discard(serial)
+            if info.get("busy"):
+                self._details_retry.add(serial)
+                return
             d = self.devices.get(serial)
             if not d:
                 return

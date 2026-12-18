@@ -22,6 +22,15 @@ from .runner import Command, Result, remote_quote
 ADB_MODES = {"device", "recovery", "sideload", "rescue"}
 FASTBOOT_MODES = {"bootloader", "fastbootd"}
 REBOOT_TARGETS = ("system", "bootloader", "fastbootd", "recovery", "sideload")
+# fastboot errors that mean the phone dropped off USB mid-command. A reboot does that on purpose, and on
+# Windows fastboot often reports it as a failed write before the phone has even started rebooting.
+USB_DROPPED = re.compile(r"AdbWriteEndpointSync|AdbReadEndpointSync|semaphore timeout|write to device failed|"
+                         r"status read failed|no such device|connection reset|protocol fault|"
+                         r"failed to (?:read|write)", re.I)
+VISIBLE_WAIT_S = 30        # a phone that just rebooted can take this long to show up again
+GONE_WAIT_S = 20           # how long a rebooting phone can take to drop off USB
+SETTLE_S = 2.0             # pause after a phone reappears in fastboot, before the next command
+CONFIRM_WAIT_S = 300       # time to answer the unlock or lock prompt on the phone
 SHIZUKU_PKG = "moe.shizuku.privileged.api"
 PLAY_PKG = "com.android.vending"
 BOOTLOADER_ONLY = {"bootloader", "radio", "abl", "xbl", "tz"}
@@ -192,16 +201,56 @@ class DeviceOps:
 
     # ------------------------------------------------------------ reboot
 
+    def wait_visible(self, timeout: float = VISIBLE_WAIT_S) -> str | None:
+        """Wait until the phone shows up in adb or fastboot in any mode, and return that mode."""
+        if self.planning:
+            return self.mode_hint
+        deadline = time.monotonic() + timeout
+        while True:
+            st = self.state()
+            if st is not None or time.monotonic() >= deadline or self.cancel.is_set():
+                return st
+            self.cancel.wait(1.5)
+
+    def wait_gone(self, timeout: float = GONE_WAIT_S) -> bool:
+        """Wait until the phone drops off USB, as it does when it starts rebooting."""
+        if self.planning:
+            return True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.cancel.is_set():
+                return False
+            if self.state() is None:
+                return True
+            self.cancel.wait(1)
+        return False
+
     def reboot(self, to: str, wait: bool = True) -> Result:
         if to not in REBOOT_TARGETS:
             raise OpError(f"unknown reboot target {to}")
-        mode = self.state() or "device"
+        mode = self.state()
+        if mode is None and not self.planning:
+            # Right after a reboot the phone can be invisible for a few seconds. Guessing "booted" here sent
+            # adb reboot to a phone that was sitting in fastboot.
+            self.status("The phone isn't showing up yet; waiting for it")
+            mode = self.wait_visible()
+            if mode is None:
+                return Result(1, "", "The phone isn't showing up in adb or fastboot. Check the cable (and on "
+                                     "Windows the driver), then Resume.")
+        mode = mode or "device"
         if mode in FASTBOOT_MODES:
             args = {"system": ["reboot"], "bootloader": ["reboot", "bootloader"],
                     "fastbootd": ["reboot", "fastboot"], "recovery": ["reboot", "recovery"]}.get(to)
             if args is None:
                 raise OpError("From fastboot, go to recovery first, then choose Apply from ADB for sideload.")
             res = self.fastboot(args, writes=True)
+            if not self.planning and not res.ok and USB_DROPPED.search(res.text):
+                if self.wait_gone(10):
+                    self.status("fastboot lost the phone as it rebooted, which is normal; carrying on")
+                    res = Result(0, res.out, "")
+                elif self.state() == mode:
+                    self.status("The reboot command didn't reach the phone; trying once more")
+                    res = self.fastboot(args, writes=True)
         else:
             args = {"system": ["reboot"], "bootloader": ["reboot", "bootloader"],
                     "fastbootd": ["reboot", "fastboot"], "recovery": ["reboot", "recovery"],
@@ -209,9 +258,36 @@ class DeviceOps:
             res = self.adb(args, writes=True)
         if res.ok and wait:
             target = {"system": "device"}.get(to, to)
+            if target == mode:
+                # Same mode before and after: without this the wait passes at once, while the phone is still
+                # going down, and the next command finds no phone.
+                self.wait_gone()
             if not self.wait_for(target, timeout=240):
                 return Result(1, res.out, f"device did not reach {to} mode in time")
+            if target in FASTBOOT_MODES and not self.planning:
+                self.cancel.wait(SETTLE_S)
         return res
+
+    def _wait_lock_state(self, want: str, verb: str) -> Result:
+        """After flashing unlock or lock: wait for the person to answer the prompt on the phone."""
+        if self.planning:
+            self.note(f"Waits up to {CONFIRM_WAIT_S // 60} minutes for you to confirm the {verb} on the phone")
+            return Result(0, "", "", dry=True)
+        self.status(f"Confirm the {verb} on the phone: volume keys to choose, power to select. "
+                    f"Waiting up to {CONFIRM_WAIT_S // 60} minutes.")
+        deadline = time.monotonic() + CONFIRM_WAIT_S
+        while time.monotonic() < deadline:
+            if self.cancel.is_set():
+                return Result(-15, "", "cancelled")
+            if self.lock_state() == want:
+                self.status(f"Bootloader is {want}")
+                if self.state() in FASTBOOT_MODES:
+                    self.cancel.wait(SETTLE_S)
+                return Result(0, f"bootloader {want}", "")
+            self.cancel.wait(3)
+        return Result(1, "", f"The bootloader still isn't {want} after {CONFIRM_WAIT_S // 60} minutes. If the "
+                             f"phone is showing the {verb} prompt, answer it there, then Resume. If you chose "
+                             f"not to {verb}, Abandon.")
 
     # ------------------------------------------------------------ fastboot actions
 
@@ -319,16 +395,32 @@ class DeviceOps:
         return self.fastboot([f"--set-active={slot}"], writes=True)
 
     def unlock(self, code: str = "") -> Result:
+        """Unlock, then wait for the person to confirm on the phone. Skips the command if already unlocked."""
+        if not self.planning and self.lock_state() == "unlocked":
+            self.status("Bootloader is already unlocked; nothing to do")
+            return Result(0, "already unlocked", "")
         if code:
-            return self.fastboot(["oem", "unlock", code], writes=True, wipes=True)
-        r = self.fastboot(["flashing", "unlock"], writes=True, wipes=True)
-        if not self.planning and not r.ok and re.search(r"unknown|not (supported|recognized)|invalid", r.text, re.I):
-            self.status("flashing unlock is not supported here; trying the older oem unlock")
-            r = self.fastboot(["oem", "unlock"], writes=True, wipes=True)
+            r = self.fastboot(["oem", "unlock", code], writes=True, wipes=True)
+        else:
+            r = self.fastboot(["flashing", "unlock"], writes=True, wipes=True)
+            if not self.planning and not r.ok and \
+                    re.search(r"unknown|not (supported|recognized)|invalid", r.text, re.I):
+                self.status("flashing unlock is not supported here; trying the older oem unlock")
+                r = self.fastboot(["oem", "unlock"], writes=True, wipes=True)
+        # The prompt can re-enumerate the phone, which fastboot reports as a dropped connection.
+        if r.ok or (not self.planning and USB_DROPPED.search(r.text)):
+            return self._wait_lock_state("unlocked", "unlock")
         return r
 
     def lock(self) -> Result:
-        return self.fastboot(["flashing", "lock"], writes=True, wipes=True)
+        """Lock, then wait for the person to confirm on the phone. Skips the command if already locked."""
+        if not self.planning and self.lock_state() == "locked":
+            self.status("Bootloader is already locked; nothing to do")
+            return Result(0, "already locked", "")
+        r = self.fastboot(["flashing", "lock"], writes=True, wipes=True)
+        if r.ok or (not self.planning and USB_DROPPED.search(r.text)):
+            return self._wait_lock_state("locked", "lock")
+        return r
 
     def fastboot_update(self, zip_path: str, wipe: bool) -> Result:
         return self.fastboot((["-w"] if wipe else []) + ["update", zip_path], writes=True, wipes=wipe)
