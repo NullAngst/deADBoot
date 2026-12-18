@@ -8,7 +8,7 @@ It's for people who own the phone in front of them and are tired of typing half-
 
 - **Developer verification.** Google is requiring sideloaded apps to come from registered developers. Per Google's own page, it goes live on September 30, 2026 in Indonesia, Singapore and Thailand, starting with installs from participating app stores, and expands to all apps on certified devices globally in 2027. Google says developers and power users can still install unverified apps over ADB. That's why deADBoot's install path is `adb install`. Installs through Shizuku run with the same shell privileges, so they're expected to get the same treatment, but Google hasn't said how it tells an ADB install apart. **Google has not promised the ADB route forever.** If it changes, the install features here are the ones affected. AOSP builds and non-certified devices (LineageOS without Google apps, for example) are outside the scheme entirely.
 - **OEM unlocking is on the phone.** The toggle in Developer options can't be flipped over adb. On some carrier phones it's greyed out for good, and then the bootloader will never unlock. deADBoot reads the unlock ability and tells you before you start.
-- **Unlocking needs your hands.** The phone asks you to confirm with its volume and power buttons. By design, nothing can automate that.
+- **Unlocking needs your hands.** The phone asks you to confirm with its volume and power buttons. By design, nothing can automate that. deADBoot waits up to 5 minutes for your answer before it carries on, and skips the unlock if the bootloader is already unlocked.
 - **Unlocking wipes the phone.** Pull your data first. deADBoot asks, and offers the rescue pull right there.
 - **Device match.** deADBoot reads the target device out of the package's own metadata and blocks the flash outright on a mismatch. A match proves the ROM was built for your device, not that the build is any good.
 - **NEVER RELOCK THE BOOTLOADER UNLESS THE INSTALLED ROM SUPPORTS IT.** Relocking on a ROM that isn't signed for your device's verified boot, or on a rooted image, hard-bricks many devices. deADBoot only offers relock when it did the last flash itself, that flash was stock or a ROM whose profile supports relocking (GrapheneOS does), and no Magisk image went on since.
@@ -29,6 +29,7 @@ It's for people who own the phone in front of them and are tired of typing half-
 
 - Windows 10 or 11, 64-bit.
 - The USB driver for your phone. Pixels need the Google USB Driver for fastboot. Other brands need their own. deADBoot spots the symptom (Windows sees the phone, adb doesn't) and points you at the right download.
+- Only one program can talk to a phone in fastboot at a time. deADBoot checks fastboot every 10 seconds or so while a phone sits there, and never while one of its own jobs is running. If a `fastboot` you run yourself says it can't find the phone, run it again, or close deADBoot while you use it.
 - For Samsung with heimdall: Zadig to bind the WinUSB driver in download mode. USB help walks you through it.
 - `ssh-keygen` for GrapheneOS signatures ships with Windows' OpenSSH Client feature, usually already installed.
 

@@ -1,5 +1,19 @@
 # Changes
 
+2026.12.18 - Bug fix
+
+* deADBoot never runs two fastboot commands at once. Device polls skip fastboot while a job is using it, and for 10 seconds after its last fastboot command, so a poll can't land between two steps and grab the phone
+* With a phone sitting in fastboot, the poller checks fastboot every 5th poll (about 10 s) instead of every poll, and asks getvar is-userspace once per appearance instead of every 2 seconds. fastboot run outside deADBoot can reach the phone again
+* A fastboot phone the poller skipped stays in the device list instead of dropping off and coming back
+* Reboot waits up to 30 s for a phone that isn't showing up yet, instead of assuming it is booted and sending adb reboot to a phone in fastboot ("error: device ... not found")
+* fastboot reboot that fails because the phone dropped off USB (AdbWriteEndpointSync, semaphore timeout and similar on Windows) counts as done once the phone is seen going down. If the phone never went down, the command is tried once more
+* Rebooting into the mode the phone is already in (bootloader to bootloader) waits for the phone to go down before waiting for it to come back. Before, the wait passed at once and the next step found no phone
+* 2 s pause after a phone reappears in fastboot, before the next command
+* Unlock and relock wait up to 5 minutes for the answer on the phone, checking the lock state every 3 s, then fail with what to do (answer the prompt and Resume, or Abandon). Unlock is skipped when already unlocked and relock when already locked, so Resume after a late answer works
+* README notes the one-program-at-a-time fastboot limit on Windows. maintenance.md has a check for it
+
+Reasons for changes: on Windows a recipe failed at reboot steps with AdbWriteEndpointSync semaphore timeouts and "device not found", ran the steps after flashing unlock before the prompt on the phone could be answered, and fastboot outside deADBoot couldn't see the phone while deADBoot was open. Polls running fastboot every 2 seconds collided with the recipe's own commands and with outside fastboot, since only one process can hold the fastboot USB interface.
+
 2026.12.16 - Bug fix
 
 * The recipe editor kept only id, label and kind for each input and dropped everything else on save. A recipe saved from the editor lost `optional = true`, so the empty extra images in the LineageOS recipes blocked the run with "no file chosen". It also dropped a stored hash
