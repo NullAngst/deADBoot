@@ -1,5 +1,19 @@
 # Changes
 
+2026.12.18 - UX overhaul
+
+* New "Do this on the phone" window. It lists what to press while a job waits on the phone, closes by itself when the phone gets there, and has a Stop button. Used for the unlock and relock prompts, sideloads, and recovery reboots. Recipes and the Flashing tab both get it
+* Sideload waits for the phone to finish installing and leave sideload mode (up to 15 minutes) before the next step. adb finishes as soon as the phone stops reading, often around 47%, while the phone is still installing
+* Reboot to recovery no longer waits for adb to see recovery, since Lineage Recovery keeps adb off on its main menu. Once the phone has gone down, the reboot counts even if recovery never shows up to adb. It still fails if the phone never went down
+* A recipe reboot to recovery with the phone invisible (sitting on the recovery main menu) shows numbered instructions for Advanced, Reboot to recovery, and continues on Continue
+* Wait windows explain what they are waiting for and how to get there, for example "Apply update, then Apply from ADB" for sideload. A wait for recovery also accepts sideload mode
+* Shipped recipes: wait messages rewritten as numbered taps (factory reset and format data, Apply from ADB, the MindTheGapps signature warning, OEM unlocking). GrapheneOS drops the separate waits after unlock and relock, since those steps wait for the phone themselves now
+* Unedited copies of the shipped recipes are updated on start, as before
+* Recipe editor: the message field is a multi-line box. Step lists show long messages on one line, shortened
+* Plan window keeps line breaks in notes and wait messages
+
+Reasons for changes: after the ROM sideload, a LineageOS recipe sent adb reboot recovery while the phone was still installing, then waited for adb to see recovery. Lineage Recovery keeps adb off on its main menu, so it only went on after ADB was turned on by hand under Advanced. Nothing on screen said so, and the instructions that were there were too short.
+
 2026.12.18 - Bug fix
 
 * deADBoot never runs two fastboot commands at once. Device polls skip fastboot while a job is using it, and for 10 seconds after its last fastboot command, so a poll can't land between two steps and grab the phone

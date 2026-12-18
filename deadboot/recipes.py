@@ -15,7 +15,7 @@ from typing import Callable, Protocol
 
 from . import debloat as debloat_mod
 from . import downloads, hostplatform, packages, parsers, profiles, tomlw
-from .ops import REBOOT_TARGETS, DeviceOps, OpError, extract_zip_to, find_script_dir
+from .ops import RECOVERY_HIDDEN_PROMPT, REBOOT_TARGETS, DeviceOps, OpError, extract_zip_to, find_script_dir
 from .runner import Command
 
 # action -> (required fields, optional fields, description)
@@ -243,8 +243,12 @@ def load_all(directory: Path | None = None) -> tuple[list[Recipe], list[str]]:
 SHIPPED_BEFORE: dict[str, set[str]] = {
     # 2026.12.15: the LineageOS recipes only booted a recovery.img, which A/B devices without a recovery
     # partition don't get.
-    "lineageos-mindthegapps.toml": {"28149a875069508c60fda6951eb2c4aa5f67d09bc7d33dfd2d8a2c5f43c11e52"},
-    "lineageos-microg.toml": {"2aaf90108fa6587ba4f6348c104c76d6df136a9399f28eef7957942dcfad3acc"},
+    # 2026.12.18: terse wait messages; GrapheneOS waited separately for the unlock and relock prompts.
+    "lineageos-mindthegapps.toml": {"28149a875069508c60fda6951eb2c4aa5f67d09bc7d33dfd2d8a2c5f43c11e52",
+                                    "75a5d993191a00f75883e4f213de597defce4445b6b32ad5af0d7836e7527b04"},
+    "lineageos-microg.toml": {"2aaf90108fa6587ba4f6348c104c76d6df136a9399f28eef7957942dcfad3acc",
+                              "ed9811b7dbd81c62add99c2e6031cb880d067862b29a18cad3c6adf6e8faabb2"},
+    "grapheneos-pixel.toml": {"9f96943c4bcb907dfc7b79f4e270ab1290c3eb2775a61746f4c3a8452c98247d"},
 }
 
 
@@ -329,6 +333,43 @@ def _ok(r) -> tuple[bool, str]:
     return (r.ok, "" if r.ok else (r.err or r.out or f"exit code {r.code}").strip()[-600:])
 
 
+# Shown under a wait step's message: what "continues by itself" is waiting for and how to get there.
+WAIT_HINTS = {
+    "sideload": "This window closes by itself once the phone waits for adb sideload. In Lineage Recovery that "
+                "is Apply update, then Apply from ADB. The phone then says to send the package with adb sideload.",
+    "recovery": "This window closes by itself once deADBoot sees the phone in recovery. Lineage Recovery hides "
+                "from adb on its main menu: turn on Advanced, Enable ADB, or pick Apply update, Apply from ADB. "
+                "Or click Continue once the phone is in recovery.",
+    "bootloader": "This window closes by itself once the phone is in the bootloader (the fastboot screen). "
+                  "To get there by hand: power the phone off, then hold power and volume down.",
+    "fastboot": "This window closes by itself once the phone is in the bootloader or fastbootd.",
+    "fastbootd": "This window closes by itself once the phone is in fastbootd.",
+    "system": "This window closes by itself once Android has booted and USB debugging is allowed. If the phone "
+              "asks to allow USB debugging from this computer, tap Allow.",
+    "device": "This window closes by itself once Android has booted and USB debugging is allowed. If the phone "
+              "asks to allow USB debugging from this computer, tap Allow.",
+}
+
+
+def step_summary(step: dict, limit: int = 100) -> str:
+    """One line per step for lists: action and fields, long multi-line messages shortened."""
+    parts = []
+    for k, v in step.items():
+        if k == "action":
+            continue
+        text = " ".join(str(v).split()) if isinstance(v, str) else str(v)
+        if len(text) > limit:
+            text = text[:limit - 3].rstrip() + "..."
+        parts.append(f"{k}={text}")
+    return f"{step['action']}  {', '.join(parts)}".rstrip()
+
+
+def wait_accepts(until: str) -> set[str]:
+    """Modes that satisfy a wait step's until. Sideload mode is recovery too."""
+    return {"fastboot": {"bootloader", "fastbootd"}, "device": {"device"}, "system": {"device"},
+            "recovery": {"recovery", "sideload"}}.get(until, {until})
+
+
 def skipped_inputs(ctx: Context, step: dict) -> list[str]:
     """Optional inputs this step needs that were left empty. A step that needs one is skipped."""
     optional = {i["id"] for i in ctx.recipe.inputs if i.get("optional")}
@@ -349,6 +390,13 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
         ops.note(f"Skipped ({a}): no file chosen for {', '.join(labels[m] for m in missing)}")
         return True, ""
     if a == "reboot":
+        if step["to"] == "recovery" and not ops.planning and ctx.callbacks is not None and \
+                ops.wait_visible(10) is None:
+            # Usually right after a sideload: the phone sits on the recovery main menu, where adb is off,
+            # so the reboot has to be done from the phone.
+            if not ctx.callbacks.wait(RECOVERY_HIDDEN_PROMPT, None):
+                return False, "stopped while waiting"
+            return True, ""
         return _ok(ops.reboot(step["to"]))
     if a == "flash":
         if ctx.state is not None and not ops.planning:

@@ -96,7 +96,14 @@ image = "{recovery}"
 
 [[steps]]
 action = "wait"
-message = "In recovery: Factory reset, Format data, then Apply update, Apply from ADB"
+message = """The phone is booting into Lineage Recovery. Next, erase the phone and open sideload mode.
+
+1. Wait for the Lineage Recovery main menu: the screen with Apply update, Factory reset and Advanced.
+2. Tap Factory reset, then Format data / factory reset, then Format data. This erases everything on the phone.
+3. When it finishes, tap the back arrow (top left) to return to the main menu.
+4. Tap Apply update, then Apply from ADB.
+
+Touch works in Lineage Recovery. If it doesn't, the volume keys move and power selects."""
 until = "sideload"
 
 [[steps]]
@@ -105,11 +112,16 @@ file = "{rom}"
 
 [[steps]]
 action = "reboot"
-to = "recovery"       # Lineage switches slots after the ROM; add-ons go on after this reboot
+to = "recovery"       # Lineage switches slots after the ROM; add-ons go on after this reboot.
+                      # Recovery hides from adb on its main menu, so this usually asks you to
+                      # reboot recovery from the phone (Advanced, Reboot to recovery).
 
 [[steps]]
 action = "wait"
-message = "In recovery: Apply update, Apply from ADB"
+message = """Now open sideload mode again, this time for MindTheGapps.
+
+1. On the recovery main menu, tap Apply update, then Apply from ADB.
+2. Once sending starts, the phone warns "Signature verification failed" and asks whether to install anyway. Tap Yes. MindTheGapps isn't signed with Lineage's key, so that warning is expected."""
 until = "sideload"
 
 [[steps]]

@@ -27,11 +27,19 @@ class App:
         self.devices = None        # DeviceModel, set by the window
         self.window = None
         self.current = None        # DeviceInfo
+        self.prompt = None         # PhonePrompt, set by the window
+
+    def attach_prompt(self, ops: DeviceOps) -> DeviceOps:
+        """Show the ops' "do this on the phone" instructions in a window."""
+        if self.prompt is not None and not ops.planning:
+            self.prompt.attach(ops)
+        return ops
 
     def ops(self, worker=None, planning: bool = False) -> DeviceOps:
         serial = self.current.serial if self.current else ""
-        return DeviceOps(self.runner, serial, planning=planning, cancel=worker.cancel if worker else None,
-                         mode_hint=self.current.state if self.current else "device")
+        return self.attach_prompt(DeviceOps(self.runner, serial, planning=planning,
+                                            cancel=worker.cancel if worker else None,
+                                            mode_hint=self.current.state if self.current else "device"))
 
 
 def open_url(url: str) -> None:

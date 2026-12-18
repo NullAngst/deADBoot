@@ -104,6 +104,8 @@ class PlanDialog(QDialog):
                 tag = " <b style='color:#c62828'>[WIPES]</b>" if marks else (" <b>[writes]</b>" if writes else "")
                 out.append(f"<li><b>{step['action']}</b>{tag}<ul>")
             esc = item.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            if item.kind != "cmd":
+                esc = esc.replace("\n", "<br>")
             if item.kind == "cmd":
                 out.append(f"<li><code>{esc}</code></li>")
             elif item.kind == "wait":
@@ -149,7 +151,7 @@ class WaitBridge(QWidget):
                 if ops.cancel.is_set():
                     self._close(False)
                     return False
-                accept = {"fastboot": {"bootloader", "fastbootd"}, "device": {"device"}}.get(until, {until})
+                accept = recipes.wait_accepts(until)
                 if ops.state() in accept:
                     self._close(True)
                     return True
@@ -161,7 +163,10 @@ class WaitBridge(QWidget):
     def _show(self, message: str, until: str) -> None:
         self.box = QMessageBox(self.tab)
         self.box.setWindowTitle("Recipe waiting")
-        extra = f"\n\nContinues by itself when the device is in {until} mode." if until else ""
+        if until:
+            extra = "\n\n" + recipes.WAIT_HINTS.get(until, f"Continues by itself when the device is in {until} mode.")
+        else:
+            extra = "" if "Continue" in message else "\n\nClick Continue when you have done this."
         self.box.setText(message + extra)
         self.box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
         self.box.addButton("Stop recipe", QMessageBox.ButtonRole.RejectRole)
@@ -265,8 +270,7 @@ class StepEditor(QDialog):
         self.list.blockSignals(True)
         self.list.clear()
         for s in self.steps:
-            extra = ", ".join(f"{k}={v}" for k, v in s.items() if k != "action")
-            it = QListWidgetItem(f"{s['action']}  {extra}")
+            it = QListWidgetItem(recipes.step_summary(s))
             it.setData(Qt.ItemDataRole.UserRole, id(s))
             self.list.addItem(it)
         self.list.blockSignals(False)
@@ -312,6 +316,10 @@ class StepEditor(QDialog):
                 w.addItems(CHOICES[key])
                 w.setCurrentText(str(val or ""))
                 w.currentTextChanged.connect(lambda v, k=key, s=step: self.set_field(s, k, v or None))
+            elif key == "message":
+                w = QPlainTextEdit(str(val or ""))
+                w.setMaximumHeight(140)
+                w.textChanged.connect(lambda w=w, k=key, s=step: self.set_field(s, k, w.toPlainText() or None))
             else:
                 w = QLineEdit(str(val or ""))
                 if key in ("image", "file", "package", "list", "local"):
@@ -325,9 +333,8 @@ class StepEditor(QDialog):
         else:
             step[key] = value
         r = self.list.currentRow()
-        extra = ", ".join(f"{k}={v}" for k, v in step.items() if k != "action")
         if 0 <= r < self.list.count():
-            self.list.item(r).setText(f"{step['action']}  {extra}")
+            self.list.item(r).setText(recipes.step_summary(step))
 
     def save(self) -> None:
         inputs = recipes.parse_input_lines(self.inputs.toPlainText(), self.recipe.inputs)
@@ -436,7 +443,7 @@ class RecipesTab(Tab):
             lines.append("<p><b>Inputs</b></p><ul>" + "".join(
                 f"<li>{e(i.get('label') or i['id'])} <i>({e(i['id'])})</i></li>" for i in r.inputs) + "</ul>")
         lines.append("<p><b>Steps</b></p><ol>" + "".join(
-            "<li>" + e(s["action"] + " " + ", ".join(f"{k}={v}" for k, v in s.items() if k != "action")) + "</li>"
+            "<li>" + e(recipes.step_summary(s)) + "</li>"
             for s in r.steps) + "</ol>")
         lines.append(f"<p><small>{e(str(r.path))}</small></p>")
         self.detail.setHtml("".join(lines))
@@ -512,7 +519,7 @@ class RecipesTab(Tab):
         start_mode = dev.state
 
         def work(w):
-            ops = DeviceOps(self.app.runner, serial, cancel=w.cancel)
+            ops = self.app.attach_prompt(DeviceOps(self.app.runner, serial, cancel=w.cancel))
             protected_now = protected | ops.dynamic_protected()
             check = None
             if not plan_only:
@@ -548,7 +555,7 @@ class RecipesTab(Tab):
         verified = set(getattr(self, "last_verified", set()))
 
         def work(w):
-            ops = DeviceOps(self.app.runner, serial, cancel=w.cancel)
+            ops = self.app.attach_prompt(DeviceOps(self.app.runner, serial, cancel=w.cancel))
             ctx = recipes.Context(r, inputs, ops, profile, set(self.app.protected), DeviceState(serial), model,
                                   self.app.settings, log=self.app.runner.line.emit)
             ctx.callbacks = _Callbacks(self.bridge, ops, self.step_signal.emit)
