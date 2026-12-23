@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.12.23 - Safety and bug fixes
+## 2026.12.23 - v1.7.0 - Safety and bug fixes
 
 * A command now goes to the phone you confirmed. With two phones plugged in, if the first one dropped off USB while the confirmation was open, the list moved on to the other one and the command went there. Flashes are refused in that case. Everything else is sent to the confirmed phone's serial
 * "Show me the commands" changes nothing in the phone's record. A dry run of a verified ROM used to mark it as installed, and the real relock was then allowed on whatever was really on the phone, which can brick it
