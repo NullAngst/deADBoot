@@ -1,9 +1,10 @@
 name: Build
 
+# Pushes to main and pull requests only run the checks. The AppImage and the EXE are built when this workflow is
+# started by hand from a release's tag, and then attached to that release. README.md, Making a release, has the steps.
 on:
   push:
-    branches: ["**"]
-    tags: ["v*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +13,7 @@ permissions:
 
 jobs:
   linux:
-    name: Unit tests and AppImage
+    name: Linux
     # The oldest Ubuntu LTS GitHub still offers: an AppImage only runs on a glibc at least this old.
     # Bump this when GitHub retires it (maintenance.md covers the check).
     runs-on: ubuntu-22.04
@@ -46,11 +47,17 @@ jobs:
       - name: Shellcheck build and test scripts
         run: shellcheck build/appimage.sh build/apt-install.sh build/latest-api.sh tests/emulator/build_test_apks.sh tests/emulator/run.sh
 
+      - name: Set the version from the tag
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+        run: python build/stamp_version.py "$GITHUB_REF_NAME"
+
       - name: Build AppImage
+        if: github.event_name == 'workflow_dispatch'
         # Called through bash: files uploaded with GitHub's web UI lose the executable bit.
         run: bash build/appimage.sh
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: deADBoot-linux
           path: |
@@ -95,7 +102,7 @@ jobs:
           script: bash tests/emulator/run.sh
 
   windows:
-    name: Unit tests and Windows EXE
+    name: Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,10 +111,21 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Build
+      - name: Unit tests
+        if: github.event_name != 'workflow_dispatch'
+        run: pwsh -File build/windows.ps1 -TestsOnly
+
+      - name: Set the version from the tag
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+        shell: bash
+        run: python build/stamp_version.py "$GITHUB_REF_NAME"
+
+      - name: Unit tests and build
+        if: github.event_name == 'workflow_dispatch'
         run: pwsh -File build/windows.ps1
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: deADBoot-windows
           path: |
@@ -115,22 +133,36 @@ jobs:
             dist/deADBoot.exe.sha256
 
   release:
-    name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Attach the builds to the release
+    if: github.event_name == 'workflow_dispatch'
     needs: [linux, emulator, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: Check that there is a release to attach to
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+              printf '::error::%s\n' "This run was started from the branch $GITHUB_REF_NAME, so there is no release to attach to. Pick the release's tag under Use workflow from. The builds are on this run's page, under Artifacts."
+              exit 1
+          fi
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+              printf '::error::%s\n' "There is no release for the tag $GITHUB_REF_NAME yet. Create and publish it on the Releases page, then run this again."
+              exit 1
+          fi
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/deADBoot-x86_64.AppImage
-            artifacts/deADBoot-x86_64.AppImage.sha256
-            artifacts/deADBoot.exe
-            artifacts/deADBoot.exe.sha256
+      - name: Attach the files
+        # --clobber lets a second run on the same tag replace them.
+        run: >-
+          gh release upload "$GITHUB_REF_NAME"
+          artifacts/deADBoot-x86_64.AppImage artifacts/deADBoot-x86_64.AppImage.sha256
+          artifacts/deADBoot.exe artifacts/deADBoot.exe.sha256
+          --clobber

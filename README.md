@@ -11,7 +11,7 @@ It's for people who own the phone in front of them and are tired of typing half-
 - **Unlocking needs your hands.** The phone asks you to confirm with its volume and power buttons. By design, nothing can automate that. deADBoot waits up to 5 minutes for your answer before it carries on, and skips the unlock if the bootloader is already unlocked.
 - **Unlocking wipes the phone.** Pull your data first. deADBoot asks, and offers the rescue pull right there.
 - **Device match.** deADBoot reads the target device out of the package's own metadata and blocks the flash outright on a mismatch. A match proves the ROM was built for your device, not that the build is any good.
-- **NEVER RELOCK THE BOOTLOADER UNLESS THE INSTALLED ROM SUPPORTS IT.** Relocking on a ROM that isn't signed for your device's verified boot, or on a rooted image, hard-bricks many devices. deADBoot only offers relock when it did the last flash itself, that flash was stock or a ROM whose profile supports relocking (GrapheneOS does), and no Magisk image went on since.
+- **NEVER RELOCK THE BOOTLOADER UNLESS THE INSTALLED ROM SUPPORTS IT.** Relocking on a ROM that isn't signed for your device's verified boot, or on a rooted image, hard-bricks many devices. deADBoot only offers relock when it did the last flash itself, that flash finished, it was stock or a ROM whose profile supports relocking (GrapheneOS does), and nothing changed since: no Magisk image, no add-on zip, no single partition, no slot switch. A flash that stops halfway counts as not relockable. Dry runs count for nothing.
 - **Samsung is the hard case.** Heimdall is barely maintained and fails on newer Samsung bootloaders more often than it works. US Snapdragon models generally can't be unlocked at all. Unlocking trips Knox permanently: Samsung Pay, Secure Folder and some banking apps stop working for good, even after relocking.
 - **Dead screen, never authorized.** adb needs you to tap Allow on the phone once. If the screen is dead and you never did, scrcpy can't help, because scrcpy needs adb too. Help, Dead screen lists the workarounds that sometimes work.
 - **Out of scope.** EDL, MediaTek BROM and other vendor rescue modes. Xiaomi's Mi Unlock waiting period. Carrier-locked bootloaders.
@@ -67,11 +67,11 @@ It's one file, no installer. It unpacks itself to a temp folder each launch, so 
 
 ## Usage by tab
 
-`Ctrl+1` to `Ctrl+7` switch tabs. Alt plus the underlined letter presses a button. Destructive actions ask you to type the device's model name, and every confirmation names the device and serial so two plugged-in phones are never ambiguous.
+`Ctrl+1` to `Ctrl+7` switch tabs. Alt plus the underlined letter presses a button. Destructive actions ask you to type the device's model name, and every confirmation names the device and serial so two plugged-in phones are never ambiguous. The command goes to the phone you confirmed, even if the list has moved on to another one by then. One flash or recipe runs per phone at a time, and closing the window in the middle of one asks first.
 
 The **device panel** on the left lists everything adb and fastboot see, with mode, battery, storage, lock state, slot and root. Unauthorized, no-permissions and offline get a plain explanation and a fix button. **Wireless debugging** in the top bar pairs (Android 11+), discovers phones over mDNS, or switches older phones to `adb tcpip 5555` over the cable first. **Mirror screen** runs scrcpy with resolution, bitrate, recording, stay-awake, screen-off and audio options.
 
-**1 Files.** Browse the phone, pull or push with a queue, drop files on the window to push them. Rescue pulls grab all of `/sdcard` or just DCIM and Pictures. `adb pull` can't resume a half-copied file, so the queue works per file: finished files stay finished, the interrupted one restarts, and anything already on disk at the same size is skipped on retry. Preserve timestamps keeps photo dates. On Windows, names Windows refuses are rewritten and listed in `renamed-files.txt`.
+**1 Files.** Browse the phone, pull or push with a queue, drop files on the window to push them. Rescue pulls grab all of `/sdcard` or just DCIM and Pictures. `adb pull` can't resume a half-copied file, so the queue works per file: finished files stay finished, the interrupted one restarts, and anything already on disk at the same size is skipped on retry. Each entry belongs to the phone it was queued for. Preserve timestamps keeps photo dates. On Windows, names Windows refuses are rewritten and listed in `renamed-files.txt`.
 
 **2 Apps.** Installed apps (filter, uninstall with or without data, enable, disable, pull every split APK). Install takes APKs, split sets and `.apks`/`.xapk` bundles, with reinstall, downgrade, grant-all and the Android 14+ low-target-SDK bypass. Failures come back as a plain sentence, and deADBoot offers the fix when there is one (the bypass for old apps, downgrade, or uninstall-then-install on a signature mismatch). Quick installs fetch the current Shizuku, Droid-ify, Obtainium, Install With Options or Magisk. **Debloat** disables or removes bloat for user 0, both reversible without a factory reset. The do-not-touch list (`data/debloat-protected.txt`, plus your launcher and keyboard at runtime) can't be ticked. Press Load packages, then **Mark common bloat** to tick everything on the common bloat list (`data/debloat-common.txt`: Facebook, Amazon, TikTok, Netflix, carrier extras from Verizon, AT&T and T-Mobile, silent app installers like Digital Turbine and ironSource Aura, a few Samsung and Xiaomi extras). It only ticks. Ticked rows sort to the top with their group in the Note column, so you scroll through, untick what you use, tick anything else, then press Disable ticked or Remove ticked yourself. Ticks survive the vendor filter and search. Every change is recorded per device, so Restore, Re-apply after an OTA and Export to a list file all work.
 
@@ -124,7 +124,7 @@ deADBoot never downloads a ROM. You supply the files; it opens the project's pag
 2. Drop the zip (and its `.sig` if there is one) on the tab. deADBoot identifies the package by what's inside it: factory image, fastboot update, recovery zip, OTA payload or loose images.
 3. It compares the package's own target device with the phone and blocks a mismatch. It also checks bootloader and radio versions where the package lists them, and warns when the image looks older than what's installed (anti-rollback can brick Pixel 6 and newer).
 4. Paste the published SHA-256, or let it verify the signature with `ssh-keygen`, `gpg` or `minisign`. Unverified packages are flagged in red in the confirmation.
-5. Run the flow one click at a time. Tick "Show me the commands" first if you want a dry run: device-changing commands are printed instead of run.
+5. Run the flow one click at a time. Tick "Show me the commands" first if you want a dry run: device-changing commands are printed instead of run, nothing waits for the phone to react, and nothing is recorded about it. After the first printed reboot deADBoot can't ask the phone what it would answer in that mode, so slot suffixes shown from there on are its best guess.
 
 Factory images run the package's own `flash-all.sh` (or `flash-all.bat` on Windows) with `ANDROID_SERIAL` set, so a second plugged-in phone can't get hit. Keep data edits a temporary copy of the script without `-w`, never the original. The battery check refuses to start below 30% (changeable in Settings) unless you type an override.
 
@@ -136,9 +136,9 @@ The boot image has to match the exact build on the phone, so the Root section is
 
 1. Read build: fingerprint, build ID and active slot from the booted phone.
 2. Pick partition: reboots to the bootloader, asks `has-slot:init_boot`, compares with the package, reboots back. If they disagree it stops.
-3. Get stock image: straight off a rooted phone with `dd`, out of the factory zip whose build ID matches, or out of the ROM zip's `payload.bin` with `payload-dumper-go`.
+3. Get stock image: out of the factory zip whose build ID matches, out of the ROM zip's `payload.bin` with `payload-dumper-go`, or straight off a rooted phone with `dd`. A phone rooted with Magisk boots the patched image, so `dd` reads that one back. deADBoot refuses it when it finds Magisk's files in there. Use the zip in that case.
 4. Install Magisk if needed and push the image to `/sdcard/Download/`.
-5. Patch it in the Magisk app (Install, Select and patch a file), then Pull patched image. deADBoot checks the header and size.
+5. Patch it in the Magisk app (Install, Select and patch a file), then Pull patched image. deADBoot takes the newest patched file, never one that was there before step 4, and checks the header and size.
 6. Test boot (only `boot` devices; `init_boot` devices like the Pixel 9 Pro have no test boot).
 7. Flash it to the active slot.
 
@@ -150,7 +150,7 @@ Every OTA or ROM update replaces the boot image and drops root. To redo it, boot
 
 A recipe is a TOML file in `~/.local/share/deadboot/recipes/` (Windows: `%LOCALAPPDATA%\deADBoot\recipes\`). The shipped examples (LineageOS + MindTheGapps, LineageOS for microG, GrapheneOS on a Pixel, New phone setup) are copied there on first run so you can edit them.
 
-Running one asks for every input up front, checks all of them (device match, hashes, signatures, battery, bootloader state, fastboot version), shows the whole plan with every command, and asks for one typed confirmation. Any failed step stops the run; you can resume from it once fixed. The guardrails still apply inside a recipe.
+Running one asks for every input up front, checks all of them (device match, hashes, signatures, battery, bootloader state, fastboot version), checks files written into the recipe itself the same way, shows the whole plan with every command, and asks for one typed confirmation. Any failed step stops the run; you can resume from it once fixed. The guardrails still apply inside a recipe.
 
 Step actions: `reboot`, `flash`, `boot_image`, `install_recovery`, `sideload`, `flash_all`, `fastboot_update`, `install_apk`, `push`, `pull`, `debloat`, `shizuku_setup`, `magisk_root`, `set_active_slot`, `unlock`, `lock`, `wait`, `note`. The editor in the Recipes tab writes the same TOML you'd write by hand, and errors name the line. Its Inputs box takes one input per line as `id | label | kind`, with `| optional` on the end for an input that can be left empty.
 
@@ -214,6 +214,17 @@ python -m deadboot
 Tests: `pip install pytest`, then `QT_QPA_PLATFORM=offscreen python -m pytest tests --ignore=tests/emulator`.
 
 Now deADBoot is running, every command it sends is in front of you, and your phone does what you told it to. Tinker as you see fit: profiles, recipes and the do-not-touch list are all plain text.
+
+## Making a release
+
+1. Go to Releases, Draft a new release.
+2. Under Choose a tag, type the new version (like `v1.7.0`) and create it on `main`.
+3. Write the notes and publish it.
+4. Go to Actions, click the Build workflow, click Run workflow.
+5. Under "Use workflow from", pick the tag you just made. NOT `main`, or there's nothing to attach the files to.
+6. Run it. It runs every check, builds the AppImage and the EXE from that tag with the tag as their version, and attaches both plus their `.sha256` files to the release.
+
+If a run fails halfway, fix it and run it again on the same tag. The files get replaced.
 
 ## License
 

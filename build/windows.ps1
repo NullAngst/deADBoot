@@ -1,5 +1,7 @@
 # Builds deADBoot.exe: one file, no installer. Called from CI as: pwsh -File build/windows.ps1
+# With -TestsOnly it stops after the unit tests, for checks on pushes and pull requests.
 # Steps: install dependencies, run the unit tests, package with PyInstaller, smoke-test the exe, write its SHA-256.
+param([switch]$TestsOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -21,6 +23,8 @@ Invoke-Step 'Unit tests' {
     $env:QT_QPA_PLATFORM = 'offscreen'
     python -m pytest -q tests --ignore=tests/emulator
 }
+
+if ($TestsOnly) { exit 0 }
 
 Invoke-Step 'Package with PyInstaller' {
     # Bundle data/ (themes, ROM profiles, recipes, debloat list, sources) next to the frozen package.
