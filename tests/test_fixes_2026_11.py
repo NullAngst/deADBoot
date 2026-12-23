@@ -5,6 +5,7 @@ import zipfile
 
 import pytest
 
+from conftest import close_window
 from deadboot import debloat, downloads, hostplatform, ops
 from deadboot.ops import DeviceOps
 
@@ -140,7 +141,7 @@ def width_report(qapp):
     report = (f"font {f.family()} {f.pointSizeF()}pt, {per:.1f}px per character of text; "
               f"window {win.minimumSizeHint().width()}px = {window:.0f} chars; " +
               ", ".join(f"{k} {v:.0f} chars" for k, v in widths.items()))
-    win.close()
+    close_window(win)
     return window, widths, report
 
 
@@ -182,4 +183,4 @@ def test_debloat_ticks_survive_filtering(qapp, monkeypatch):
         page.marked.add("com.android.phone")
         assert "com.android.phone" not in page.checked()
     finally:
-        win.close()
+        close_window(win)

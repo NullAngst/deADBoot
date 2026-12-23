@@ -111,11 +111,22 @@ def fastboot_update_zip(make_zip):
 
 # ---------------------------------------------------------------- the window, without a phone
 
+def close_window(win) -> None:
+    """Close a main window at the end of a test and deliver what its finished jobs still had to say.
+
+    Left in Qt's queue, that would reach objects Python has already thrown away and crash some later test. In the
+    program there is one window, and nothing is delivered after it closes."""
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication
+    win.close()                 # stops every job
+    QApplication.processEvents()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
 @pytest.fixture
 def window(monkeypatch):
     """The real main window, offscreen, with two phones listed and every command answered by window.answer."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PyQt6.QtCore import QEvent
     from PyQt6.QtWidgets import QApplication
 
     from deadboot import debloat, profiles
@@ -194,9 +205,5 @@ def window(monkeypatch):
     select(win.phone_a)
     yield win
     ctx.busy.clear()
-    win.close()                 # stops every job
-    # Deliver what the finished jobs still had to say while their window exists. Left in the queue, it would
-    # reach objects that Python has already thrown away, in the middle of some later test.
-    qapp.processEvents()
-    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    close_window(win)
     assert not errors, errors
