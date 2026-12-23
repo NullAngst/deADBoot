@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import tomllib
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -101,6 +102,9 @@ def download(url: str, dest: Path, progress: Progress | None = None,
                 done += len(block)
                 if progress:
                     progress(done, total)
+            if total and done != total:
+                # urllib reports a connection that drops partway as a normal end of file.
+                raise OSError(f"the connection ended after {done} of {total} bytes")
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         raise DownloadError(f"{url}: {exc}") from exc
@@ -152,7 +156,8 @@ def pick_asset(assets: list[dict], regex: str, abi: str | None = None, abi_asset
     if abi_assets:
         if abi:
             for a in apks:
-                if abi.lower() in a["name"].lower():
+                # x86 must not pick an x86_64 APK.
+                if re.search(re.escape(abi.lower()) + r"(?!_64)", a["name"].lower()):
                     return a
         known = ("arm64", "armeabi", "x86", "v7a", "v8a")
         universal = [a for a in apks if not any(k in a["name"].lower() for k in known)]
@@ -163,6 +168,7 @@ def pick_asset(assets: list[dict], regex: str, abi: str | None = None, abi_asset
 
 def _project_checksum(assets: list[dict], asset_name: str) -> str | None:
     """Look for a checksum file the project published next to the asset."""
+    whole_name = re.compile(rf"(?<![\w.-]){re.escape(asset_name)}(?![\w.-])")
     for a in assets:
         n = a.get("name", "").lower()
         if n in (asset_name.lower() + ".sha256", asset_name.lower() + ".sha256sum") or \
@@ -172,7 +178,7 @@ def _project_checksum(assets: list[dict], asset_name: str) -> str | None:
             except DownloadError:
                 continue
             for line in text.splitlines():
-                if asset_name in line or n.startswith(asset_name.lower()):
+                if whole_name.search(line) or n.startswith(asset_name.lower()):
                     h = normalize_hash(line)
                     if h:
                         return h
@@ -212,6 +218,8 @@ def fetch_fdroid_apk(package: str, dest_dir: Path, cache: Path, progress: Progre
     versions = list(pkg.get("versions", {}).values())
     if not versions:
         raise DownloadError(f"{package} has no versions in the F-Droid index")
+    # Versions with a release channel are betas, which F-Droid's own clients don't offer by default.
+    versions = [v for v in versions if not v.get("releaseChannels")] or versions
     best = max(versions, key=lambda v: v.get("manifest", {}).get("versionCode", 0))
     file_info = best["file"]
     name = file_info["name"].lstrip("/")
@@ -234,9 +242,29 @@ def fetch_source(key: str, dest_dir: Path, cache: Path, abi: str | None = None,
 
 # ---------------------------------------------------------------- platform-tools, scrcpy
 
-def _extract_zip(zip_path: Path, target: Path, strip_top: bool = True) -> None:
-    if target.exists():
-        shutil.rmtree(target)
+def _swap_dir(new: Path, target: Path) -> None:
+    """Put a finished folder in place of the old one. The old one is only gone once the new one is there."""
+    old = target.with_name(target.name + ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    for tries_left in range(9, -1, -1):
+        if not target.exists():
+            break
+        try:
+            target.rename(old)
+        except PermissionError as exc:      # Windows: a program in it is still running
+            if not tries_left:
+                raise DownloadError(f"{target} is in use. Close other programs that use adb, then try again.") from exc
+            time.sleep(0.5)
+    try:
+        shutil.move(str(new), str(target))
+    except OSError:
+        if old.exists() and not target.exists():
+            old.rename(target)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def _extract_zip(zip_path: Path, target: Path, before_swap: Callable[[], None] | None = None) -> None:
     with tempfile.TemporaryDirectory(dir=str(target.parent), ignore_cleanup_errors=True) as tmp:
         with zipfile.ZipFile(zip_path) as zf:
             root = Path(tmp).resolve()
@@ -253,19 +281,26 @@ def _extract_zip(zip_path: Path, target: Path, strip_top: bool = True) -> None:
                     if f.is_file() and mode & 0o111:
                         f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         entries = list(Path(tmp).iterdir())
-        src = entries[0] if strip_top and len(entries) == 1 and entries[0].is_dir() else Path(tmp)
-        if src == Path(tmp):
-            shutil.copytree(src, target)
+        if len(entries) == 1 and entries[0].is_dir():
+            src = entries[0]
         else:
-            shutil.move(str(src), str(target))
+            src = Path(tmp) / "_all"
+            src.mkdir()
+            for entry in entries:
+                entry.rename(src / entry.name)
+        if before_swap:
+            before_swap()
+        _swap_dir(src, target)
 
 
-def fetch_platform_tools(progress: Progress | None = None) -> Path:
+def fetch_platform_tools(progress: Progress | None = None,
+                         before_swap: Callable[[], None] | None = None) -> Path:
+    """before_swap runs once the new copy is unpacked, right before it replaces the old one."""
     target = hostplatform.platform_tools_dir()
     target.parent.mkdir(parents=True, exist_ok=True)
     zpath = hostplatform.cache_dir() / "platform-tools-latest.zip"
     download(hostplatform.platform_tools_url(), zpath, progress)
-    _extract_zip(zpath, target)
+    _extract_zip(zpath, target, before_swap)
     zpath.unlink(missing_ok=True)
     return target
 

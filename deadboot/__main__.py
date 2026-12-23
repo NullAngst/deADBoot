@@ -77,6 +77,20 @@ def self_test(log_path: str = "") -> int:
     return 1 if problems else 0
 
 
+def keep_running_on_errors(runner) -> None:
+    """PyQt ends the whole program on an exception in a signal handler unless there is an excepthook. In the
+    middle of a flash that would take fastboot down with it, so show the error in the log and carry on."""
+    import traceback
+
+    def hook(kind, exc, tb) -> None:
+        if issubclass(kind, KeyboardInterrupt):
+            sys.exit(130)
+        sys.__excepthook__(kind, exc, tb)
+        runner.line.emit("! Internal error, please report it:\n" +
+                         "".join(traceback.format_exception(kind, exc, tb)).rstrip())
+    sys.excepthook = hook
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deadboot", description="ADB utility, flashing and device recovery tool")
     parser.add_argument("--self-test", action="store_true", help="load every bundled resource and exit")
@@ -111,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     if icon.is_file():
         qapp.setWindowIcon(QIcon(str(icon)))
     settings = Settings.load()
+    hostplatform.use_cache_dir(settings.cache_dir)
     if not hostplatform.settings_file().is_file():
         settings.save()
     try:
@@ -123,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     profs, errs = profiles.load_all()
     tools = Tools(settings)
     runner = Runner(tools, log)
+    keep_running_on_errors(runner)
     ctx = App(settings, tools, runner, Jobs(), profs, debloat.load_protected())
     win = MainWindow(ctx)
     for e in errs:

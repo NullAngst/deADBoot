@@ -22,6 +22,7 @@ class _Worker(QThread):
         super().__init__()
         self.fn = fn
         self.cancel = cancel
+        self.serial: str | None = None      # the phone this job is for, fixed when it starts
 
     def run(self) -> None:
         try:
@@ -41,7 +42,10 @@ class JobHandle:
         self.cancel.set()
 
     def running(self) -> bool:
-        return self.worker.isRunning()
+        try:
+            return self.worker.isRunning()
+        except RuntimeError:                # finished, and Qt has already deleted the thread object
+            return False
 
 
 class Jobs(QObject):
@@ -53,10 +57,11 @@ class Jobs(QObject):
 
     def run(self, fn: Callable[[Any], Any], on_done: Callable[[Any], None] | None = None,
             on_error: Callable[[str], None] | None = None,
-            on_progress: Callable[[Any], None] | None = None) -> JobHandle:
+            on_progress: Callable[[Any], None] | None = None, serial: str | None = None) -> JobHandle:
         """fn receives the worker; use worker.cancel (Event) and worker.progress.emit(x)."""
         cancel = threading.Event()
         w = _Worker(fn, cancel)
+        w.serial = serial
         if on_done:
             w.done.connect(on_done)
         if on_error:

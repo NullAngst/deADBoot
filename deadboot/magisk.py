@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +19,8 @@ from . import hostplatform
 BUILD_PROPS = ("ro.build.fingerprint", "ro.build.id", "ro.build.version.incremental", "ro.boot.slot_suffix",
                "ro.product.device")
 BOOT_MAGIC = b"ANDROID!"
+PATCHED_READ = ("The image on the phone is already patched by Magisk, so it can't serve as the stock one. Use the "
+                "factory image or the ROM zip for the running build instead.")
 PATCHED_RE = re.compile(r"^magisk_patched-[\w.\-]+\.img$")
 
 
@@ -78,9 +82,37 @@ def check_patched(patched: Path, stock: Path) -> PatchCheck:
     return PatchCheck(True, "Patched image looks sane: header present, same size as the stock image.")
 
 
+def looks_patched(image: Path) -> bool:
+    """Whether a boot or init_boot image already carries Magisk.
+
+    A rooted phone boots the patched image, so reading its partition back gives that, not the stock one. Magisk
+    leaves its own file names in the ramdisk. They are readable as they are in an LZ4 ramdisk; a gzip one is
+    unpacked first."""
+    data = image.read_bytes()
+    if b"magisk" in data:
+        return True
+    if data[:8] != BOOT_MAGIC or len(data) < 48:
+        return False
+    version = struct.unpack_from("<I", data, 40)[0]
+    if version >= 3:
+        page, kernel, ramdisk = 4096, *struct.unpack_from("<II", data, 8)
+    else:
+        kernel, ramdisk, page = struct.unpack_from("<8xI4xI16xI", data, 0)
+    if not page:
+        return False
+    start = page + (kernel + page - 1) // page * page
+    try:
+        return b"magisk" in zlib.decompressobj(31).decompress(data[start:start + ramdisk])
+    except zlib.error:
+        return False
+
+
 def newest_patched(ls_names: list[str]) -> str | None:
-    cands = sorted(n for n in ls_names if PATCHED_RE.match(n))
-    return cands[-1] if cands else None
+    """The first patched image in a listing that has the newest file first.
+
+    The names end in random letters, so sorting by name picked an arbitrary one, and after an update that could
+    be the image patched for the previous build."""
+    return next((n for n in ls_names if PATCHED_RE.match(n)), None)
 
 
 def build_dir(serial: str, build_id: str) -> Path:

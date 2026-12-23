@@ -75,7 +75,7 @@ def rules_group(rules_text: str | None, pm: str | None) -> str:
         for group in ("adbusers", "plugdev"):
             if f'GROUP="{group}"' in rules_text or f"GROUP=\"{group}\"" in rules_text:
                 return group
-    return "adbusers" if pm == "pacman" else "plugdev"
+    return "adbusers" if pm in ("pacman", "zypper") else "plugdev"
 
 
 def user_groups() -> set[str]:
@@ -98,8 +98,9 @@ def group_exists(name: str) -> bool:
 def rules_file_content(group: str) -> str:
     lines = ["# Android devices: adb, fastboot and Samsung download mode, written from deADBoot's guide"]
     for vid, name in sorted(VENDORS.items(), key=lambda kv: kv[1].lower()):
-        lines.append(f'SUBSYSTEM=="usb", ATTR{{idVendor}}=="{vid}", MODE="0660", GROUP="{group}", '
-                     f'TAG+="uaccess"  # {name}')
+        # The comment gets its own line: udev rejects a rule that has one at the end.
+        lines.append(f"# {name}")
+        lines.append(f'SUBSYSTEM=="usb", ATTR{{idVendor}}=="{vid}", MODE="0660", GROUP="{group}", TAG+="uaccess"')
     return "\n".join(lines) + "\n"
 
 

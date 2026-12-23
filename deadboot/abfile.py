@@ -13,6 +13,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import hostplatform, winnames
+
 MAGIC = b"ANDROID BACKUP"
 
 
@@ -63,17 +65,34 @@ def to_tar(ab: Path, tar_out: Path) -> Path:
     return tar_out
 
 
-def extract_tar(tar_path: Path, dest: Path) -> int:
-    """Extract with the 'data' filter, which refuses absolute paths, links out of the tree and device files."""
+def extract_tar(tar_path: Path, dest: Path, skipped: list[str] | None = None) -> int:
+    """Extract with the 'data' filter, which refuses absolute paths, links out of the tree and device files.
+
+    One member at a time, so a refused one is noted in skipped and the rest still comes out. Returns how many
+    files were written."""
     dest.mkdir(parents=True, exist_ok=True)
+    mapper = winnames.NameMapper() if hostplatform.rename_pulled_files() else None
     count = 0
     with tarfile.open(tar_path) as tf:
-        try:
-            tf.extractall(dest, filter="data")
-        except tarfile.ReadError:
-            # adb backups often end without the two zero blocks tar expects; members read so far are kept.
-            pass
-        count = sum(1 for p in dest.rglob("*") if p.is_file())
+        while True:
+            member = None
+            try:
+                member = tf.next()
+                if member is None:
+                    break
+                target = member.replace(name=mapper.map(member.name), deep=False) if mapper else member
+                tf.extract(target, dest, filter="data")
+                count += member.isfile()
+            except tarfile.ReadError:
+                # The archive ends here. adb backups often stop short; what was read so far is kept.
+                if member is not None and skipped is not None:
+                    skipped.append(member.name)
+                break
+            except (tarfile.FilterError, OSError):
+                if skipped is not None:
+                    skipped.append(member.name if member else "(unreadable entry)")
+    if mapper:
+        mapper.write_report(dest, "")
     return count
 
 

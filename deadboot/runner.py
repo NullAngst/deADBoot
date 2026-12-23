@@ -11,6 +11,7 @@ Two ways to run:
 
 from __future__ import annotations
 
+import codecs
 import os
 import shlex
 import threading
@@ -63,6 +64,7 @@ class Result:
     out: str = ""
     err: str = ""
     dry: bool = False
+    timed_out: bool = False
 
     @property
     def ok(self) -> bool:
@@ -204,11 +206,15 @@ class Runner(QObject):
         out_parts: list[str] = []
         err_parts: list[str] = []
         buffers = {"out": "", "err": ""}
-        elapsed = 0.0
+        # A read can end in the middle of a multi-byte character, so the decoders keep the leftover bytes for
+        # the next read. Decoding each read on its own garbled non-English file names.
+        decoders = {k: codecs.getincrementaldecoder("utf-8")(errors="replace") for k in buffers}
+        started = time.monotonic()
+        timed_out = False
 
         def drain(final: bool = False) -> None:
             for key, data in (("out", proc.readAllStandardOutput()), ("err", proc.readAllStandardError())):
-                chunk = bytes(data).decode("utf-8", errors="replace")
+                chunk = decoders[key].decode(bytes(data), final)
                 if not chunk and not final:
                     continue
                 (out_parts if key == "out" else err_parts).append(chunk)
@@ -225,18 +231,19 @@ class Runner(QObject):
         while proc.state() != QProcess.ProcessState.NotRunning:
             proc.waitForReadyRead(200)
             drain()
-            elapsed += 0.2
             if cancel is not None and cancel.is_set():
                 proc.kill()
                 proc.waitForFinished(3000)
                 break
-            if cmd.timeout_s and elapsed > cmd.timeout_s:
+            if cmd.timeout_s and time.monotonic() - started > cmd.timeout_s:
                 proc.kill()
                 proc.waitForFinished(3000)
-                err_parts.append("\n[timed out]")
+                timed_out = True
                 break
         proc.waitForFinished(1000)
         drain(final=True)
+        if timed_out:
+            err_parts.append("\n[timed out]")
         if proc.exitStatus() == QProcess.ExitStatus.CrashExit:
             code = -2 if not (cancel and cancel.is_set()) else -15
         else:
@@ -245,7 +252,7 @@ class Runner(QObject):
         self._record(cmd, shown, f"exit {code}")
         if not quiet and code != 0:
             self.line.emit(f"! exit code {code}")
-        return Result(code, "".join(out_parts), "".join(err_parts))
+        return Result(code, "".join(out_parts), "".join(err_parts), timed_out=timed_out)
 
     def start(self, cmd: Command, on_line: Callable[[str], None] | None = None,
               on_finished: Callable[[int], None] | None = None, quiet: bool = False) -> QProcess | None:
@@ -270,28 +277,46 @@ class Runner(QObject):
         proc.setProcessEnvironment(self.environment(cmd))
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         buf = {"s": ""}
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+        def show(piece: str) -> None:
+            piece = piece.rstrip("\r")
+            if on_line:
+                on_line(piece)
+            elif not quiet:
+                self.line.emit(piece)
 
         def ready() -> None:
-            chunk = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-            text = buf["s"] + chunk
-            pieces = text.split("\n")
+            pieces = (buf["s"] + decoder.decode(bytes(proc.readAllStandardOutput()))).split("\n")
             buf["s"] = pieces.pop()
             for piece in pieces:
-                piece = piece.rstrip("\r")
-                if on_line:
-                    on_line(piece)
-                elif not quiet:
-                    self.line.emit(piece)
+                show(piece)
 
         def done(code: int, _status) -> None:
+            ready()
+            if buf["s"]:
+                show(buf["s"])          # a last line without a newline, often the error that explains the exit
+                buf["s"] = ""
             self._streams.discard(proc)
             self._record(cmd, shown, f"exit {code}")
             if on_finished:
                 on_finished(code)
             proc.deleteLater()
 
+        def error(err: QProcess.ProcessError) -> None:
+            # Qt emits finished for everything except a program that never started.
+            if err != QProcess.ProcessError.FailedToStart:
+                return
+            self._streams.discard(proc)
+            self.line.emit(f"! could not start {argv[0]}: {proc.errorString()}")
+            self._record(cmd, shown, "failed to start")
+            if on_finished:
+                on_finished(126)
+            proc.deleteLater()
+
         proc.readyReadStandardOutput.connect(ready)
         proc.finished.connect(done)
+        proc.errorOccurred.connect(error)
         self._streams.add(proc)
         proc.start()
         self._record(cmd, shown, "started")

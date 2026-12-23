@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import shutil
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -45,6 +45,9 @@ WAIT_STATES = {"sideload", "recovery", "bootloader", "fastbootd", "fastboot", "d
 INPUT_KINDS = {"file", "package", "apk", "signature", "allowed_signers", "folder"}
 TOP_KEYS = {"name", "description", "rom_profile", "devices", "inputs", "steps"}
 INPUT_KEYS = {"id", "label", "kind", "hash", "optional"}
+# Fields that name a file on this computer, and the ones among them that end up written to a partition.
+LOCAL_FILES = {"image", "file", "package", "list", "local"}
+ROM_FILES = {"image", "file", "package"}
 FLASHING = {"flash", "boot_image", "install_recovery", "sideload", "flash_all", "fastboot_update", "magisk_root",
             "set_active_slot", "unlock", "lock"}
 NAMED_SOURCES = {"shizuku", "droidify", "obtainium", "installwithoptions", "magisk"}
@@ -157,6 +160,16 @@ def validate(raw: dict, text: str = "", source: str = "recipe") -> Recipe:
         raise err(f"unknown key '{k}'", _top_line(text, k))
     if not isinstance(raw.get("name"), str) or not raw["name"].strip():
         raise err("'name' is required")
+    for k in ("description", "rom_profile"):
+        if not isinstance(raw.get(k, ""), str):
+            raise err(f"'{k}' must be text in quotes", _top_line(text, k))
+    devices = raw.get("devices", [])
+    if not isinstance(devices, list) or not all(isinstance(d, str) for d in devices):
+        raise err('\'devices\' must be a list, like ["caiman"]', _top_line(text, "devices"))
+    for k in ("inputs", "steps"):
+        if not isinstance(raw.get(k, []), list) or not all(isinstance(e, dict) for e in raw.get(k, [])):
+            line = next((n for n, ln in enumerate(text.splitlines(), 1) if ln.strip() == f"[{k}]"), _top_line(text, k))
+            raise err(f"each entry under '{k}' starts with [[{k}]], with two brackets", line)
     inputs = raw.get("inputs", [])
     ids: set[str] = set()
     for i, inp in enumerate(inputs):
@@ -164,8 +177,10 @@ def validate(raw: dict, text: str = "", source: str = "recipe") -> Recipe:
         if bad:
             k = sorted(bad)[0]
             raise err(f"input {i + 1}: unknown field '{k}'", _line_of(text, "inputs", i, k))
-        if not inp.get("id"):
+        if not inp.get("id") or not isinstance(inp["id"], str):
             raise err(f"input {i + 1}: 'id' is required", _line_of(text, "inputs", i))
+        if not isinstance(inp.get("label", ""), str):
+            raise err(f"input {inp['id']}: label must be text in quotes", _line_of(text, "inputs", i, "label"))
         if inp["id"] in ids:
             raise err(f"input id '{inp['id']}' is declared twice", _line_of(text, "inputs", i, "id"))
         if inp.get("kind", "file") not in INPUT_KINDS:
@@ -204,6 +219,9 @@ def validate(raw: dict, text: str = "", source: str = "recipe") -> Recipe:
             raise err(f"step {i + 1}: slot must be a or b", _line_of(text, "steps", i, "slot"))
         if action == "flash" and step.get("slots", "active") not in ("active", "all"):
             raise err(f"step {i + 1}: slots must be active or all", _line_of(text, "steps", i, "slots"))
+        for key in required | (LOCAL_FILES & set(step)):
+            if not isinstance(step[key], str):
+                raise err(f"step {i + 1} ({action}): {key} must be text in quotes", _line_of(text, "steps", i, key))
         for key, value in step.items():
             if isinstance(value, str):
                 for ref in _PLACEHOLDER.findall(value):
@@ -211,14 +229,14 @@ def validate(raw: dict, text: str = "", source: str = "recipe") -> Recipe:
                         raise err(f"step {i + 1}: '{{{ref}}}' is not a declared input",
                                   _line_of(text, "steps", i, key))
     return Recipe(name=raw["name"], description=raw.get("description", ""), rom_profile=raw.get("rom_profile", ""),
-                  devices=list(raw.get("devices", [])), inputs=list(inputs), steps=list(steps))
+                  devices=list(devices), inputs=list(inputs), steps=list(steps))
 
 
 def load(path: Path) -> Recipe:
-    text = path.read_text(encoding="utf-8")
     try:
+        text = path.read_text(encoding="utf-8")
         raw = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+    except ValueError as exc:              # not TOML, or not UTF-8
         raise RecipeError(f"{path.name}: {exc}") from exc
     r = validate(raw, text, path.name)
     r.path = path
@@ -281,6 +299,10 @@ def save(recipe: Recipe, path: Path | None = None) -> Path:
     if path is None:
         slug = re.sub(r"[^a-z0-9]+", "-", recipe.name.lower()).strip("-") or "recipe"
         path = hostplatform.recipes_dir() / f"{slug}.toml"
+        n = 2
+        while path.exists():            # a new recipe never replaces another one
+            path = hostplatform.recipes_dir() / f"{slug}-{n}.toml"
+            n += 1
     text = recipe.dumps()
     validate(tomllib.loads(text), text, path.name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -327,6 +349,27 @@ class Context:
         if _PLACEHOLDER.search(value) or Path(v).is_absolute():
             return v
         return str(self.recipe.base_dir() / v)
+
+
+def _record(ctx: Context):
+    """The phone's record, or None when nothing is written to it: a plan or a dry run must leave no trace. A dry
+    run used to mark the ROM as installed, and with a verified one that allowed a relock."""
+    return None if ctx.ops.planning or ctx.ops.dry else ctx.state
+
+
+def _begin_rom(ctx: Context, name: str) -> None:
+    """Before a ROM flash starts. If it stops halfway, the last finished flash no longer describes the phone."""
+    rec = _record(ctx)
+    if rec is not None:
+        rec.record_partial_flash(f"{name} (not finished)")
+
+
+def _finish_rom(ctx: Context, value: str, kind: str, name: str) -> None:
+    rec = _record(ctx)
+    if rec is not None and ctx.profile is not None:
+        rec.record_flash(ctx.profile.id, ctx.profile.kind, ctx.relock_ok(value, kind), name)
+    elif rec is not None:
+        rec.record_partial_flash(name)
 
 
 def _ok(r) -> tuple[bool, str]:
@@ -399,31 +442,36 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
             return True, ""
         return _ok(ops.reboot(step["to"]))
     if a == "flash":
-        if ctx.state is not None and not ops.planning:
-            ctx.state.record_partial_flash(f"{step['partition']} from a recipe")
+        if _record(ctx) is not None:
+            _record(ctx).record_partial_flash(f"{step['partition']} from a recipe")
         return _ok(ops.flash(step["partition"], ctx.path(step["image"]), step.get("slots", "active"),
                              bool(step.get("disable_verity"))))
     if a == "boot_image":
         return _ok(ops.boot_image(ctx.path(step["image"])))
     if a == "install_recovery":
         r, written = ops.install_recovery(ctx.path(step["image"]))
-        if written and ctx.state is not None and not ops.planning:
-            ctx.state.record_partial_flash(f"recovery image to {written} from a recipe")
+        if written and _record(ctx) is not None:
+            _record(ctx).record_partial_flash(f"recovery image to {written} from a recipe")
         return _ok(r)
     if a == "sideload":
-        r = ops.sideload(ctx.path(step["file"]), bool(step.get("accept_unsigned")))
-        if r.ok and ctx.state is not None and not ops.planning and ctx.profile is not None \
-                and not step.get("accept_unsigned"):
-            kind = packages.detect(Path(ctx.path(step["file"]))).kind
-            ctx.state.record_flash(ctx.profile.id, ctx.profile.kind, ctx.relock_ok(step["file"], kind),
-                                   Path(ctx.sub(step["file"])).name)
+        zip_path = Path(ctx.path(step["file"]))
+        addon = bool(step.get("accept_unsigned"))
+        if addon and _record(ctx) is not None:
+            _record(ctx).record_change(zip_path.name)
+        elif not addon:
+            _begin_rom(ctx, zip_path.name)
+        r = ops.sideload(str(zip_path), addon)
+        if r.ok and not addon and _record(ctx) is not None:
+            _finish_rom(ctx, step["file"], packages.detect(zip_path).kind, zip_path.name)
         return _ok(r)
     if a == "flash_all":
         pkg_path = Path(ctx.path(step["package"]))
+        keep = bool(step.get("keep_data"))
         if ops.planning:
             ops.note(f"Extract {pkg_path.name} into the cache folder")
-            script_dir = f"<extracted {pkg_path.name}>"
-        else:
+            return _ok(ops.flash_all(f"<extracted {pkg_path.name}>", keep))
+        dest = None
+        try:
             if pkg_path.is_dir():
                 found = find_script_dir(pkg_path)
             else:
@@ -433,18 +481,20 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
                 found = find_script_dir(dest)
             if not found:
                 return False, f"No {hostplatform.flash_all_script_name()} in {pkg_path.name}"
-            script_dir = str(found)
-        r = ops.flash_all(script_dir, bool(step.get("keep_data")))
-        if r.ok and ctx.state is not None and not ops.planning and ctx.profile is not None:
-            ctx.state.record_flash(ctx.profile.id, ctx.profile.kind,
-                                   ctx.relock_ok(step["package"], packages.FACTORY), pkg_path.name)
+            _begin_rom(ctx, pkg_path.name)
+            r = ops.flash_all(str(found), keep)
+        finally:
+            if dest is not None:
+                shutil.rmtree(dest, ignore_errors=True)      # several GB; the zip is still there for a retry
+        if r.ok:
+            _finish_rom(ctx, step["package"], packages.FACTORY, pkg_path.name)
         return _ok(r)
     if a == "fastboot_update":
-        r = ops.fastboot_update(ctx.path(step["package"]), bool(step.get("wipe")))
-        if r.ok and ctx.state is not None and not ops.planning and ctx.profile is not None:
-            ctx.state.record_flash(ctx.profile.id, ctx.profile.kind,
-                                   ctx.relock_ok(step["package"], packages.FASTBOOT_UPDATE),
-                                   Path(ctx.sub(step["package"])).name)
+        pkg_path = Path(ctx.path(step["package"]))
+        _begin_rom(ctx, pkg_path.name)
+        r = ops.fastboot_update(str(pkg_path), bool(step.get("wipe")))
+        if r.ok:
+            _finish_rom(ctx, step["package"], packages.FASTBOOT_UPDATE, pkg_path.name)
         return _ok(r)
     if a == "install_apk":
         opts = dict(reinstall=bool(step.get("reinstall", True)), downgrade=bool(step.get("downgrade")),
@@ -476,29 +526,36 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
                 if items:
                     ctx.log(f"#   {label}: {', '.join(items)}")
         return (not s.failed, f"failed: {', '.join(s.failed)}" if s.failed else "")
+    if a in ("shizuku_setup", "magisk_root") and ops.dry:
+        return _print_plan(ctx, step)
     if a == "shizuku_setup":
         return shizuku_setup(ctx, step.get("client", "droidify"), bool(step.get("install_with_options")),
                              step.get("root", "auto"))
     if a == "magisk_root":
         return magisk_root(ctx, ctx.path(step["package"]) if step.get("package") else "")
     if a == "set_active_slot":
+        if _record(ctx) is not None:
+            _record(ctx).record_change(f"active slot set to {step['slot']}")
         return _ok(ops.set_active_slot(step["slot"]))
     if a == "unlock":
         return _ok(ops.unlock(ctx.sub(step.get("code", ""))))
     if a == "lock":
-        if not ops.planning and ctx.state is not None:
-            allowed, why = ctx.state.relock_allowed()
+        if ops.planning or ops.dry:
+            ops.note("Relock runs only if the relock rule allows it at this point (checked live).")
+        else:
+            allowed, why = ctx.state.relock_allowed() if ctx.state is not None else \
+                (False, "There is no record of what was flashed on this phone, so relocking is refused.")
             if not allowed:
                 return False, why
-        if ops.planning:
-            ops.note("Relock runs only if the relock rule allows it at this point (checked live).")
         return _ok(ops.lock())
     if a == "wait":
         until = step.get("until")
         ops.note(step["message"] + (f"  (continues when the device is in {until} mode)" if until else
                                     "  (continues when you click Continue)"), kind="wait")
-        if ops.planning:
+        if ops.planning or ops.dry:
             if until:
+                if ops.dry:
+                    ops.dry_mode = until        # nobody is going to put the phone there for a dry run
                 ops.wait_for(until)
             return True, ""
         if ctx.callbacks is None:
@@ -510,6 +567,16 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
         ops.note(step["message"])
         return True, ""
     raise OpError(f"unhandled action {a}")
+
+
+def _print_plan(ctx: Context, step: dict) -> tuple[bool, str]:
+    """Dry run of a step that reads the phone's answers as it goes, which it can't do when nothing really runs."""
+    planner = DeviceOps(ctx.ops.runner, ctx.ops.serial, planning=True, mode_hint=ctx.ops.state() or "device")
+    ok, msg = run_step(replace(ctx, ops=planner), ctx.ops.step_no, step)
+    for item in planner.plan:
+        ctx.log(f"[dry-run] $ {item.text}" if item.kind == "cmd" else f"# {item.text}")
+    ctx.ops.dry_mode = planner.mode_hint
+    return ok, msg
 
 
 def shizuku_setup(ctx: Context, client: str, iwo: bool, root: str) -> tuple[bool, str]:
@@ -579,11 +646,11 @@ def magisk_root(ctx: Context, package_path: str) -> tuple[bool, str]:
     if not build.build_id:
         return False, "Could not read the running build. The phone must be booted with adb working."
     pkg = packages.detect(Path(package_path)) if package_path else None
-    rooted = ops.root_available()
+    rooted = ops.root_available() if pkg is None else False
     r = ops.reboot("bootloader")
     if not r.ok:
         return _ok(r)
-    part, why = magisk.choose_partition(ops.getvar("has-slot:init_boot"),
+    part, why = magisk.choose_partition(ops.has_init_boot(),
                                         pkg.has_init_boot if (pkg and pkg.kind == packages.FACTORY) else None)
     ctx.log(f"# {why}")
     if not part:
@@ -594,17 +661,20 @@ def magisk_root(ctx: Context, package_path: str) -> tuple[bool, str]:
     stock = magisk.stock_path(ops.serial, build.build_id, part)
     stock.parent.mkdir(parents=True, exist_ok=True)
     if rooted:
+        # Only without a package: a phone rooted with Magisk boots the patched image, so this reads that back.
         r = ops.read_partition_as_root(part, build.slot_suffix, str(stock))
         if not r.ok:
             return _ok(r)
+        if magisk.looks_patched(stock):
+            stock.unlink()
+            return False, magisk.PATCHED_READ
     elif pkg and pkg.kind == packages.FACTORY:
         if not packages.build_matches(pkg.build, build.build_id, build.incremental):
             return False, (f"The factory image is build {pkg.build}; the phone runs {build.build_id}. Download "
                            f"the image for {build.build_id}.")
         packages.extract_from_factory(pkg, part, stock)
     elif pkg and pkg.kind == packages.OTA_PAYLOAD:
-        fp = pkg.metadata.get("post-build", "")
-        if fp and fp != build.fingerprint:
+        if not packages.fingerprint_matches(pkg, build.fingerprint):
             return False, "The ROM zip's post-build fingerprint does not match the running build."
         if not ops.runner.tools.available("payload-dumper"):
             return False, "payload-dumper-go is needed to extract one partition from payload.bin."
@@ -613,6 +683,7 @@ def magisk_root(ctx: Context, package_path: str) -> tuple[bool, str]:
         if not res.ok or not (out_dir / f"{part}.img").is_file():
             return False, "payload-dumper did not produce the image"
         (out_dir / f"{part}.img").replace(stock)
+        shutil.rmtree(out_dir, ignore_errors=True)
     else:
         return False, "No way to get the stock image: the phone is not rooted and no matching package was given."
     if not ops.package_installed("com.topjohnwu.magisk"):
@@ -628,10 +699,10 @@ def magisk_root(ctx: Context, package_path: str) -> tuple[bool, str]:
             "In the Magisk app: Install, Select and patch a file, pick the image in Download. Click Continue "
             "when Magisk says it is done.", None):
         return False, "stopped while waiting for Magisk"
-    new = [n for n in ops.list_download_dir() if n not in before]
-    name = magisk.newest_patched(new) or magisk.newest_patched(ops.list_download_dir())
+    # Only a file that wasn't there before the push. An older one belongs to an earlier build.
+    name = magisk.newest_patched([n for n in ops.list_download_dir() if n not in before])
     if not name:
-        return False, "No magisk_patched-*.img found in /sdcard/Download"
+        return False, "No new magisk_patched-*.img in /sdcard/Download. Resume, and patch the image when it asks for it."
     patched = magisk.patched_path(ops.serial, build.build_id, part)
     r = ops.pull(f"/sdcard/Download/{name}", str(patched))
     if not r.ok:
@@ -643,9 +714,9 @@ def magisk_root(ctx: Context, package_path: str) -> tuple[bool, str]:
     r = ops.reboot("bootloader")
     if not r.ok:
         return _ok(r)
+    if ctx.state is not None:
+        ctx.state.record_magisk_flash()          # before the flash: a failed one may still have written something
     r = ops.flash(part, str(patched), "active")
-    if r.ok and ctx.state is not None:
-        ctx.state.record_magisk_flash()
     magisk.cleanup_old_builds(ops.serial)
     return _ok(r)
 
@@ -713,14 +784,28 @@ def precheck(recipe: Recipe, inputs: dict[str, str], hashes: dict[str, str], ops
                 elif m.checked_by != "metadata":
                     pc.warnings.append(f"{inp['id']}: {m.message}")
                 pc.warnings += [f"{inp['id']}: {w}" for w in m.warnings]
-    for step in recipe.steps:
+    for n, step in enumerate(recipe.steps, 1):
+        # Files written into the recipe itself get the same checks as the ones picked as inputs.
+        for key in sorted(LOCAL_FILES & set(step)):
+            if _PLACEHOLDER.search(step[key]) or (step["action"], key) == ("pull", "local"):
+                continue
+            p = recipe.base_dir() / step[key]           # an absolute path replaces the folder
+            if not p.exists():
+                pc.problems.append(f"Step {n} ({step['action']}): {p} does not exist")
+            elif key in ROM_FILES and step["action"] in FLASHING:
+                info = packages.detect(p)
+                m = packages.match_device(info, codename)
+                if info.kind != packages.UNKNOWN and m.blocked:
+                    pc.problems.append(f"Step {n} ({step['action']}): {m.message}")
+                elif m.checked_by != "metadata":
+                    pc.warnings.append(f"Step {n} ({step['action']}): {m.message}")
         if step["action"] != "install_recovery":
             continue
         m = _PLACEHOLDER.fullmatch(step["image"].strip())
-        val = inputs.get(m.group(1), "") if m else ""
+        val = inputs.get(m.group(1), "") if m else recipe.base_dir() / step["image"]
         if val and Path(val).is_file() and not packages.image_header_kind(Path(val)):
-            pc.problems.append(f"{m.group(1)}: {Path(val).name} is not an Android boot, recovery or vendor_boot "
-                               "image. Pick the recovery file from the ROM's download page.")
+            pc.problems.append(f"{m.group(1) if m else f'Step {n}'}: {Path(val).name} is not an Android boot, "
+                               "recovery or vendor_boot image. Pick the recovery file from the ROM's download page.")
     min_fb = getattr(profile, "min_fastboot", "") if profile is not None else ""
     if min_fb and recipe.flashes and not parsers.version_at_least(fastboot_version, min_fb):
         pc.problems.append(f"This ROM needs fastboot {min_fb} or newer; found {parsers.version_str(fastboot_version)}. "

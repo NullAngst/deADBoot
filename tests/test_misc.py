@@ -139,8 +139,9 @@ def test_magisk_partition_and_patch(tmp_path):
     short = tmp_path / "s.img"
     short.write_bytes(b"ANDROID!")
     assert not magisk.check_patched(short, stock).ok
+    # The listing has the newest file first. The random letters at the end say nothing about age.
     assert magisk.newest_patched(["x.img", "magisk_patched-28100_abcde.img", "magisk_patched-28100_zzzzz.img"]) \
-        == "magisk_patched-28100_zzzzz.img"
+        == "magisk_patched-28100_abcde.img"
 
 
 def test_magisk_cleanup():

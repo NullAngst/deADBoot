@@ -254,9 +254,11 @@ class RemoteEntry:
     link_target: str = ""
 
 
+# Android 6 and newer print a link count and a size on every line. The older toolbox ls prints no link count, and
+# no size for folders and links.
 _LS_RE = re.compile(
-    r"^(?P<perms>[\-dlcbsp][rwxsStT\-]{9}[+.@]?)\s+\d+\s+\S+\s+\S+\s+"
-    r"(?P<size>\d+|\d+,\s*\d+)\s+(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2})\s+(?P<name>.+)$"
+    r"^(?P<perms>[\-dlcbsp][rwxsStT\-]{9}[+.@]?)\s+(?:\d+\s+)?\S+\s+\S+\s+"
+    r"(?:(?P<size>\d+|\d+,\s*\d+)\s+)?(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2})\s+(?P<name>.+)$"
 )
 
 
@@ -273,7 +275,7 @@ def parse_ls_la(text: str) -> list[RemoteEntry]:
             name, target = name.split(" -> ", 1)
         if name in (".", ".."):
             continue
-        size_txt = m.group("size")
+        size_txt = m.group("size") or ""
         size = int(size_txt) if size_txt.isdigit() else 0
         out.append(RemoteEntry(
             name=name, is_dir=perms.startswith("d") or (perms.startswith("l") and target.endswith("/")),

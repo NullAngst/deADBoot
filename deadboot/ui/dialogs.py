@@ -42,7 +42,7 @@ class SettingsDialog(QDialog):
         self.abe.setPlaceholderText("abe binary or abe.jar (runs with java)")
         form.addRow("&abe", self._browse(self.abe))
         self.cache = QLineEdit(s.cache_dir)
-        self.cache.setPlaceholderText(str(hostplatform.cache_dir()))
+        self.cache.setPlaceholderText(str(hostplatform.default_cache_dir()))
         form.addRow("Download &cache", self._browse(self.cache, folder=True))
         self.batt = QSpinBox()
         self.batt.setRange(5, 100)
@@ -130,24 +130,40 @@ class SettingsDialog(QDialog):
         s.log_retention_days = self.ret.value()
         s.poll_seconds = self.poll.value()
         s.save()
+        hostplatform.use_cache_dir(s.cache_dir)
+        self.app.runner.log.retention_days = s.log_retention_days
         self.app.tools.refresh()
         self.accept()
 
 
 def fetch_platform_tools(parent, app, after=None) -> None:
+    if app.busy:
+        warn(parent, "platform-tools", "adb and fastboot are in use. Wait for the flash or recipe to finish.")
+        return
     if not ask_fetch(parent, "Google's platform-tools (adb and fastboot)", hostplatform.platform_tools_url(),
                      hostplatform.platform_tools_dir()):
         return
     app.runner.line.emit(f"# Downloading {hostplatform.platform_tools_url()}")
 
+    def stop_adb():
+        # The adb server runs from the folder that is about to be replaced, and Windows won't move a running .exe.
+        if app.tools.available("adb"):
+            app.runner.run_blocking(Command("adb", ["kill-server"], timeout_s=15))
+
+    def failed(err):
+        app.devices.start()
+        warn(parent, "Download failed", err)
+
     def done(path):
         app.tools.refresh()
+        app.devices.start()
         app.runner.line.emit(f"# platform-tools installed in {path}")
         info(parent, "platform-tools", f"Installed in {path}.")
         if after:
             after()
 
-    app.jobs.run(lambda _w: downloads.fetch_platform_tools(), done, lambda e: warn(parent, "Download failed", e))
+    app.devices.stop()          # a poll would start the adb server again
+    app.jobs.run(lambda _w: downloads.fetch_platform_tools(before_swap=stop_adb), done, failed)
 
 
 def fetch_scrcpy(parent, app, after=None) -> None:
@@ -350,11 +366,16 @@ class WirelessDialog(QDialog):
                                                      timeout_s=10), quiet=True)
             import re
             m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", r.out)
-            self.app.runner.run_blocking(Command("adb", ["tcpip", "5555"], dev.serial, writes=True))
-            return m.group(1) if m else ip
+            r = self.app.runner.run_blocking(Command("adb", ["tcpip", "5555"], dev.serial, writes=True, timeout_s=30))
+            return r, m.group(1) if m else ip
 
-        def done(addr):
-            if addr:
+        def done(res):
+            r, addr = res
+            if r.dry:
+                self.out.setText("Dry run: the command was printed in the log, not run.")
+            elif not r.ok:
+                self.out.setText("adb tcpip failed: " + (r.text or f"exit {r.code}"))
+            elif addr:
                 self.conn_addr.setText(f"{addr}:5555")
                 self.out.setText(f"adb is listening on {addr}:5555. Unplug the cable, then Connect.")
             else:

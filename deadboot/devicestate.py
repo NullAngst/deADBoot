@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import threading
 from pathlib import Path
 
 from . import hostplatform
+
+# Several jobs can hold a DeviceState for the same phone. Every change re-reads the file under this lock, so one
+# job's save never puts back what another job changed.
+_lock = threading.RLock()
+
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
 
 
 class DeviceState:
@@ -22,34 +31,47 @@ class DeviceState:
         except (OSError, ValueError):
             return {}
 
-    def save(self) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.file)
+    def reload(self) -> dict:
+        with _lock:
+            self.data = self._load()
+            return self.data
+
+    def _update(self, change) -> None:
+        with _lock:
+            change(self.reload())
+            self.dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
+            tmp.replace(self.file)
 
     # ------------------------------------------------------------ relock rule
 
     def record_flash(self, profile_id: str, kind: str, relock_supported: bool, what: str) -> None:
-        self.data["last_flash"] = {
+        self._update(lambda d: d.update(magisk_since_last_flash=False, last_flash={
             "profile": profile_id, "kind": kind, "relock_supported": relock_supported, "what": what,
-            "time": _dt.datetime.now().isoformat(timespec="seconds"),
-        }
-        self.data["magisk_since_last_flash"] = False
-        self.save()
+            "time": _now()}))
 
     def record_magisk_flash(self) -> None:
-        self.data["magisk_since_last_flash"] = True
-        self.data["rooted_by_deadboot"] = True
-        self.save()
+        self._update(lambda d: d.update(magisk_since_last_flash=True, rooted_by_deadboot=True))
 
     def record_partial_flash(self, what: str) -> None:
-        """A single-partition or loose-image flash: deADBoot no longer knows the device is relockable."""
-        self.data["last_flash"] = {"profile": "", "kind": "partial", "relock_supported": False, "what": what,
-                                   "time": _dt.datetime.now().isoformat(timespec="seconds")}
-        self.save()
+        """A single-partition or loose-image flash, or a ROM flash that has only started: deADBoot no longer
+        knows the device is relockable."""
+        self._update(lambda d: d.update(last_flash={
+            "profile": "", "kind": "partial", "relock_supported": False, "what": what, "time": _now()}))
+
+    def record_change(self, what: str) -> None:
+        """Something changed on top of the installed ROM (an add-on zip, the active slot). The ROM is still the
+        same one, but what boots is no longer exactly what the project signed."""
+        def change(d: dict) -> None:
+            last = d.get("last_flash") or {"profile": "", "kind": "partial", "what": ""}
+            before = last.get("what") or last.get("profile")
+            d["last_flash"] = {**last, "relock_supported": False, "time": _now(),
+                               "what": f"{before}, then {what}" if before else what}
+        self._update(change)
 
     def relock_allowed(self) -> tuple[bool, str]:
+        self.reload()
         last = self.data.get("last_flash")
         if not last:
             return False, ("deADBoot did not do the last flash on this device, so it cannot know what is on it. "
@@ -63,24 +85,16 @@ class DeviceState:
 
     @property
     def installed_profile(self) -> str:
-        return (self.data.get("last_flash") or {}).get("profile", "")
+        return (self.reload().get("last_flash") or {}).get("profile", "")
 
     # ------------------------------------------------------------ debloat record
 
     def debloat_record(self) -> dict[str, dict]:
-        return dict(self.data.get("debloat", {}))
+        return dict(self.reload().get("debloat", {}))
 
     def record_debloat(self, package: str, mode: str, model: str = "") -> None:
-        self.data.setdefault("debloat", {})[package] = {
-            "mode": mode, "model": model, "time": _dt.datetime.now().isoformat(timespec="seconds")}
-        self.save()
+        entry = {"mode": mode, "model": model, "time": _now()}
+        self._update(lambda d: d.setdefault("debloat", {}).update({package: entry}))
 
     def forget_debloat(self, package: str) -> None:
-        self.data.get("debloat", {}).pop(package, None)
-        self.save()
-
-    # ------------------------------------------------------------ allowed_signers tracking
-
-    def note(self, key: str, value) -> None:
-        self.data[key] = value
-        self.save()
+        self._update(lambda d: d.get("debloat", {}).pop(package, None))

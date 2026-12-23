@@ -76,6 +76,7 @@ class FlashTab(Tab):
     def __init__(self, app, parent=None):
         super().__init__(app, parent)
         self.pkg: packages.PackageInfo | None = None
+        self.loading: Path | None = None
         self.match: packages.Match | None = None
         self.verification = "unverified"
         self.addons: list[str] = []
@@ -385,8 +386,12 @@ class FlashTab(Tab):
         lay.addLayout(row)
         self.root_status = label("")
         lay.addWidget(self.root_status)
+        # Steps 1 to 7 build on each other, so what they found out belongs to one phone. on_device drops it when
+        # another one is selected.
+        self.root_serial = ""
         self.build: magisk.BuildInfo | None = None
         self.root_part: str | None = None
+        self.root_before: set[str] | None = None        # what was in Download before the stock image was pushed
         self.r1.clicked.connect(self.root_read_build)
         self.r2.clicked.connect(self.root_partition)
         self.r3.clicked.connect(self.root_stock)
@@ -451,6 +456,9 @@ class FlashTab(Tab):
         if dev is None:
             self.state_lab.setText("No device selected.")
             return
+        if dev.serial != self.root_serial:
+            self.root_serial, self.build, self.root_part, self.root_before = dev.serial, None, None, None
+            self.root_status.setText("")
         vars_ = dev.fastboot_vars
         parts = [f"<b>{dev.confirm_name}</b>", f"codename {dev.codename or '?'}", f"mode {dev.state}",
                  f"bootloader {dev.lock}", f"slot {dev.slot or '?'}"]
@@ -523,7 +531,8 @@ class FlashTab(Tab):
     def guard(self, action: str, details: str = "", wipes: bool = False, need_package: bool = False,
               extra: list[str] | None = None) -> bool:
         """Every flash: device match, verification state, battery, then a typed confirmation."""
-        if self.dev is None:
+        dev = self.dev
+        if dev is None:
             return False
         danger = [e for e in (extra or []) if e]
         if need_package:
@@ -549,39 +558,63 @@ class FlashTab(Tab):
                     warn(self, "fastboot too old", f"{p.name} needs fastboot {p.min_fastboot} or newer; found "
                          f"{parsers.version_str(fb)}. Fetch current platform-tools in Settings.")
                     return False
-            rb = packages.rollback_warning(self.pkg, self.dev.props.get("ro.build.id", ""),
-                                           self.dev.props.get("ro.build.date.utc", ""))
+            rb = packages.rollback_warning(self.pkg, dev.props.get("ro.build.id", ""),
+                                           dev.props.get("ro.build.date.utc", ""))
             if rb:
                 danger.append(rb)
         if wipes:
             danger.append("This wipes the device.")
         if not self.battery_ok(action):
             return False
-        return typed_confirm(self, self.dev, action, details, danger)
+        if not typed_confirm(self, dev, action, details, danger):
+            return False
+        if self.dev is None or self.dev.serial != dev.serial:
+            # The list moves on to another phone when one drops off USB, also while a dialog is open.
+            warn(self, "Nothing was run", f"{dev.confirm_name} (serial {dev.serial}) went away while the "
+                                          "confirmation was open. Plug it back in, select it and try again.")
+            return False
+        return True
 
     def plan_text(self, fn) -> str:
         ops = self.app.ops(planning=True)
         fn(ops)
         return "\n".join(("  " if i.kind == "cmd" else "# ") + i.text for i in ops.plan)
 
-    def run_ops(self, fn, done_text: str, after=None) -> None:
+    def run_ops(self, fn, done_text: str, after=None, what: str = "A phone operation", writes: str = "") -> None:
+        """Run fn(ops) on the selected phone. after(record) follows when it worked and wasn't a dry run.
+
+        The phone's record is looked up by the serial from the start of the job. By the end the phone is often
+        rebooting, so there may be no selected phone, or it may be another one. writes names what is about to be
+        flashed: the record says so before it starts, so a flash that stops halfway never looks relockable."""
+        dev = self.dev
+        if dev is None or not self.app.claim(self, dev.serial, what):
+            return
+        serial = dev.serial
+
         def work(w):
-            return fn(self.app.ops(w))
+            ops = self.app.ops(w)
+            if writes and not ops.dry:
+                DeviceState(serial).record_partial_flash(f"{writes} (not finished)")
+            return fn(ops)
 
         def done(r):
+            self.app.release(serial)
             if after and r is not None and getattr(r, "ok", False) and not getattr(r, "dry", False):
-                after()
+                after(DeviceState(serial))
             if r is not None:
                 self.result_box(r, done_text)
-            if self.dev:
-                self.app.devices.refresh(self.dev.serial)
+            self.app.devices.refresh(serial)
 
-        self.job(work, done)
+        def failed(err: str):
+            self.app.release(serial)
+            self.job_failed(err)
+
+        self.job(work, done, dev=dev, failed=failed)
 
     # ================================================================ state and reboots
 
     def do_reboot(self, to: str) -> None:
-        self.run_ops(lambda o: o.reboot(to), f"Device is in {to} mode.")
+        self.run_ops(lambda o: o.reboot(to), f"Device is in {to} mode.", what=f"The reboot to {to}")
 
     def read_state(self) -> None:
         if self.dev:
@@ -609,8 +642,12 @@ class FlashTab(Tab):
         self.pkg_lab.setText(f"Reading {path.name}...")
         self.verification = "unverified"
         self.verify_lab.setText("")
+        self.pkg = None             # until the new one is read, nothing may act on the old one
+        self.loading = path
 
         def done(info_):
+            if self.loading != path:
+                return              # another package was chosen in the meantime
             self.pkg = info_
             sig = Path(str(path) + self.cur_profile().signature.get("signature_suffix", ".sig"))
             if sig.is_file():
@@ -618,7 +655,12 @@ class FlashTab(Tab):
             self.render_package()
             self.fill_map_table()
 
-        self.job(lambda _w: packages.detect(path), done)
+        def failed(err: str):
+            if self.loading == path:
+                self.pkg_lab.setText(f"Could not read {path.name}: {err}")
+            self.job_failed(err)
+
+        self.job(lambda _w: packages.detect(path), done, failed=failed)
 
     def match_package(self) -> None:
         if not self.pkg or not self.dev:
@@ -682,7 +724,10 @@ class FlashTab(Tab):
     def load_hash_file(self) -> None:
         p = pick_file(self, "Checksum file", "Checksums (*.sha256 *.sha256sum *.txt);;All files (*)")
         if p:
-            self.hash_edit.setText(downloads.normalize_hash(Path(p).read_text(errors="replace")))
+            text = Path(p).read_text(errors="replace")
+            # A list covers several files: take the line that names this package.
+            mine = [ln for ln in text.splitlines() if self.pkg and self.pkg.path.name in ln]
+            self.hash_edit.setText(downloads.normalize_hash(mine[0] if mine else text))
 
     def verify(self) -> None:
         if not self.pkg or not self.pkg.path.is_file() and not self.pkg.path.is_dir():
@@ -690,6 +735,10 @@ class FlashTab(Tab):
             return
         prof = self.cur_profile()
         want = downloads.normalize_hash(self.hash_edit.text())
+        if self.hash_edit.text().strip() and not want:
+            warn(self, "Verify", "That is not a SHA-256: it has 64 characters, 0 to 9 and a to f.")
+            return
+        checked = self.pkg
         sig = self.sig_edit.text().strip()
         signers = self.signers_edit.text().strip()
         target = self.pkg.path
@@ -705,6 +754,8 @@ class FlashTab(Tab):
             return results
 
         def done(results):
+            if self.pkg is not checked:
+                return              # the result belongs to a package that is no longer the chosen one
             if not results:
                 self.verification = "unverified"
                 self.verify_lab.setText("Nothing to check: no hash entered and no signature chosen. The package is "
@@ -759,14 +810,18 @@ class FlashTab(Tab):
 
     # ================================================================ install flows
 
-    def record_rom(self) -> None:
-        p = self.cur_profile()
-        kind = self.pkg.kind if self.pkg else ""
-        safe = profiles.relock_safe(p, kind, self.verification.startswith("verified"))
-        self.state().record_flash(p.id, p.kind, safe, self.pkg.path.name if self.pkg else "")
-        if p.relock_supported and not safe:
-            self.app.runner.line.emit(f"# Relock stays disabled: the package wasn't verified, or its type ({kind}) "
-                                      f"isn't one the {p.name} profile installs.")
+    def rom_recorder(self):
+        """What to write down once the chosen package is installed. Fixed when the flash starts, since the
+        profile and package pickers stay usable while it runs."""
+        p, pk = self.cur_profile(), self.pkg
+        safe = profiles.relock_safe(p, pk.kind, self.verification.startswith("verified"))
+
+        def record(state: DeviceState) -> None:
+            state.record_flash(p.id, p.kind, safe, pk.path.name)
+            if p.relock_supported and not safe:
+                self.app.runner.line.emit(f"# Relock stays disabled: the package wasn't verified, or its type "
+                                          f"({pk.kind}) isn't one the {p.name} profile installs.")
+        return record
 
     def run_flash_all(self) -> None:
         pk = self.pkg
@@ -781,14 +836,14 @@ class FlashTab(Tab):
         def fn(o):
             src = pk.path
             dest = None
-            if src.is_dir():
-                d = find_script_dir(src)
-            else:
-                dest = hostplatform.cache_dir() / "extracted" / src.stem
-                o.status(f"Extracting {src.name}")
-                extract_zip_to(src, dest)
-                d = find_script_dir(dest)
             try:
+                if src.is_dir():
+                    d = find_script_dir(src)
+                else:
+                    dest = hostplatform.cache_dir() / "extracted" / src.stem
+                    o.status(f"Extracting {src.name}")
+                    extract_zip_to(src, dest)
+                    d = find_script_dir(dest)
                 if not d:
                     raise RuntimeError(f"No {hostplatform.flash_all_script_name()} found in the package")
                 return o.flash_all(str(d), keep)
@@ -797,7 +852,8 @@ class FlashTab(Tab):
                     # A factory image unpacks to several GB; the original zip is still there for a retry.
                     shutil.rmtree(dest, ignore_errors=True)
 
-        self.run_ops(fn, "flash-all finished. Check the log for the script's own output.", self.record_rom)
+        self.run_ops(fn, "flash-all finished. Check the log for the script's own output.", self.rom_recorder(),
+                     what=f"Flashing {pk.path.name}", writes=pk.path.name)
 
     def run_update(self) -> None:
         if self.pkg is None or self.pkg.kind != packages.FASTBOOT_UPDATE:
@@ -807,11 +863,12 @@ class FlashTab(Tab):
                                           "below to flash the folder's images one by one.")
             return
         wipe = self.update_wipe.isChecked()
-        path = str(self.pkg.path)
-        if not self.guard(f"fastboot update {self.pkg.path.name}", self.plan_text(lambda o: o.fastboot_update(path, wipe)),
+        path, name = str(self.pkg.path), self.pkg.path.name
+        if not self.guard(f"fastboot update {name}", self.plan_text(lambda o: o.fastboot_update(path, wipe)),
                           wipes=wipe, need_package=True):
             return
-        self.run_ops(lambda o: o.fastboot_update(path, wipe), "fastboot update finished.", self.record_rom)
+        self.run_ops(lambda o: o.fastboot_update(path, wipe), "fastboot update finished.", self.rom_recorder(),
+                     what=f"Flashing {name}", writes=name)
 
     def boot_recovery(self) -> None:
         img = pick_file(self, "Recovery from the same build as the ROM (recovery.img, boot.img or vendor_boot.img)",
@@ -839,35 +896,31 @@ class FlashTab(Tab):
         else:
             action = f"Start {name}: boot it once if the phone has a recovery partition, otherwise flash it to boot"
         done = "In recovery choose Apply update, Apply from ADB."
-        written: list[str] = []
 
         def fn(o):
             r, part = o.install_recovery(img)
-            if part:
-                written.append(part)
+            if part and not o.dry:          # also when the reboot after it failed: the partition was written
+                DeviceState(o.serial).record_partial_flash(f"recovery image to {part}")
             return r
-
-        def after():
-            if written:
-                self.state().record_partial_flash(f"recovery image to {written[0]}")
 
         if not self.guard(action, self.plan_text(lambda o: o.install_recovery(img)[0]),
                           extra=[danger_lines_extra(m)]):
             return
-        self.run_ops(fn, done, after)
+        self.run_ops(fn, done, what="Starting recovery")
 
     def wait_sideload(self) -> None:
+        dev = self.dev
         info(self, "Sideload", "On the phone, in recovery: Apply update, then Apply from ADB. deADBoot waits up to "
                                "five minutes.")
         self.job(lambda w: self.app.ops(w).wait_for("sideload", timeout=300),
                  lambda ok: info(self, "Sideload", "The phone is waiting for a sideload." if ok else
-                                 "The phone did not reach sideload mode."))
+                                 "The phone did not reach sideload mode."), dev=dev)
 
     def sideload_rom(self) -> None:
         if self.pkg is None:
             return
-        path = str(self.pkg.path)
-        if not self.guard(f"Sideload {self.pkg.path.name}", f"adb sideload {path}", need_package=True,
+        path, name = str(self.pkg.path), self.pkg.path.name
+        if not self.guard(f"Sideload {name}", f"adb sideload {path}", need_package=True,
                           wipes=False):
             return
         done = "Sideload finished."
@@ -875,7 +928,8 @@ class FlashTab(Tab):
             done += ("\n\nThis is an A/B device: the ROM went onto the other slot. Before sideloading add-ons, "
                      "choose Advanced, Reboot to recovery on the phone, so the add-ons land on the new slot. "
                      "Then Apply update, Apply from ADB.")
-        self.run_ops(lambda o: o.sideload(path), done, self.record_rom)
+        self.run_ops(lambda o: o.sideload(path), done, self.rom_recorder(), what=f"The sideload of {name}",
+                     writes=name)
 
     def add_addon(self) -> None:
         p = pick_file(self, "Add-on zip", "Zip (*.zip)")
@@ -899,12 +953,14 @@ class FlashTab(Tab):
                     o.status("Waiting for the phone to be back in Apply from ADB")
                     if not o.wait_for("sideload", timeout=300):
                         raise RuntimeError("The phone did not return to sideload mode")
+                if not o.dry:
+                    DeviceState(o.serial).record_change(Path(z).name)
                 last = o.sideload(z, accept_unsigned=True)
                 if not last.ok:
                     return last
             return last
 
-        self.run_ops(fn, "Add-ons sideloaded.")
+        self.run_ops(fn, "Add-ons sideloaded.", what="The add-on sideload")
 
     def flash_mapped(self) -> None:
         jobs = []
@@ -931,17 +987,21 @@ class FlashTab(Tab):
         def fn(o):
             tmp = hostplatform.cache_dir() / "loose"
             last = None
-            for img, part, both, verity in jobs:
-                path = img
-                if src and src.is_file() and src.suffix.lower() == ".zip":
-                    path = str(packages.extract_member(src, img, tmp / Path(img).name))
-                last = o.flash(part, path, "all" if both else "active", verity)
-                if not last.ok:
-                    return last
-            return last
+            try:
+                for img, part, both, verity in jobs:
+                    path = img
+                    if src and src.is_file() and src.suffix.lower() == ".zip":
+                        path = str(packages.extract_member(src, img, tmp / Path(img).name))
+                    last = o.flash(part, path, "all" if both else "active", verity)
+                    if not last.ok:
+                        return last
+                return last
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
 
-        self.run_ops(fn, "Images flashed.", lambda: self.state().record_partial_flash(
-            ", ".join(p for _i, p, _b, _v in jobs)))
+        parts = ", ".join(p for _i, p, _b, _v in jobs)
+        self.run_ops(fn, "Images flashed.", lambda st: st.record_partial_flash(parts), what=f"Flashing {parts}",
+                     writes=parts)
 
     # ================================================================ bootloader
 
@@ -959,8 +1019,7 @@ class FlashTab(Tab):
         code = self.code_edit.text().strip()
         if not self.guard("Unlock the bootloader", self.plan_text(lambda o: o.unlock(code)), wipes=True):
             return
-        info(self, "Confirm on the phone", "Use the volume keys and power button on the phone to confirm the unlock.")
-        self.run_ops(lambda o: o.unlock(code), "Unlock command sent. Confirm on the phone if it is asking.")
+        self.run_ops(lambda o: o.unlock(code), "The bootloader is unlocked.", what="The bootloader unlock")
 
     def relock(self) -> None:
         allowed, why = self.state().relock_allowed()
@@ -970,7 +1029,7 @@ class FlashTab(Tab):
         if not self.guard("Relock the bootloader", "fastboot flashing lock\n\n" + why,
                           wipes=True):
             return
-        self.run_ops(lambda o: o.lock(), "Lock command sent. Confirm on the phone with the volume keys and power.")
+        self.run_ops(lambda o: o.lock(), "The bootloader is locked.", what="The bootloader relock")
 
     def flash_single(self) -> None:
         part = self.part_combo.currentText().strip()
@@ -987,7 +1046,7 @@ class FlashTab(Tab):
                           extra=[danger_lines_extra(m)]):
             return
         self.run_ops(lambda o: o.flash(part, img, "all" if both else "active"), f"{part} flashed.",
-                     lambda: self.state().record_partial_flash(part))
+                     lambda st: st.record_partial_flash(part), what=f"Flashing {part}", writes=part)
 
     def boot_any(self) -> None:
         img = pick_file(self, "Image to boot once", "Images (*.img);;All files (*)")
@@ -995,8 +1054,13 @@ class FlashTab(Tab):
             self.run_ops(lambda o: o.boot_image(img), "Booted.")
 
     def set_slot(self, slot: str) -> None:
+        def fn(o):
+            if not o.dry:               # nobody knows what the other slot holds
+                DeviceState(o.serial).record_change(f"active slot set to {slot}")
+            return o.set_active_slot(slot)
+
         if self.guard(f"Set the active slot to {slot}", f"fastboot --set-active={slot}"):
-            self.run_ops(lambda o: o.set_active_slot(slot), f"Active slot is now {slot}.")
+            self.run_ops(fn, f"Active slot is now {slot}.", what="The slot change")
 
     # ================================================================ root
 
@@ -1011,10 +1075,16 @@ class FlashTab(Tab):
                                            "is flashed, relock is disabled for this device."])
 
     def root_read_build(self) -> None:
+        serial = self.dev.serial
+
         def done(props):
-            self.build = magisk.BuildInfo.from_props(props)
-            b = self.build
-            saved = magisk.stock_path(self.dev.serial, b.build_id, "init_boot").parent
+            if self.root_serial != serial:
+                return              # another phone was selected while this one was answering
+            b = magisk.BuildInfo.from_props(props)
+            if self.build and self.build.build_id != b.build_id:
+                self.root_before = None
+            self.build = b
+            saved = magisk.stock_path(serial, b.build_id, "init_boot").parent
             note = " A stock image for this build is already saved." if any(saved.glob("stock-*.img")) else \
                 " No stock image saved for this build yet."
             self.root_status.setText(f"Build {b.build_id} ({b.fingerprint}), slot {b.slot or 'none'}, codename "
@@ -1026,6 +1096,7 @@ class FlashTab(Tab):
             info(self, "Root", "Read the build first (step 1).")
             return
         pkg_path = self.root_pkg.text().strip()
+        serial = self.dev.serial
 
         def work(w):
             o = self.app.ops(w)
@@ -1038,16 +1109,15 @@ class FlashTab(Tab):
                 r = o.reboot("bootloader")
                 if not r.ok:
                     raise RuntimeError(r.err or "could not reach the bootloader")
-                var = o.getvar("has-slot:init_boot")
-                if var is None:
-                    # Non-A/B devices: probe the partition itself.
-                    var = "yes" if o.getvar("partition-size:init_boot") else "no"
+                var = o.has_init_boot()
                 o.reboot("system")
             pk = packages.detect(Path(pkg_path)) if pkg_path else None
             has = pk.has_init_boot if pk and pk.kind == packages.FACTORY else None
             return magisk.choose_partition(var, has)
 
         def done(res):
+            if self.root_serial != serial:
+                return
             part, why = res
             self.root_part = part
             self.root_status.setText(why)
@@ -1076,7 +1146,10 @@ class FlashTab(Tab):
                 r = o.read_partition_as_root(part, b.slot_suffix, str(stock))
                 if not r.ok:
                     raise RuntimeError(r.text)
-                return f"Read {part}{b.slot_suffix} straight off the phone. Exact by definition."
+                if magisk.looks_patched(stock):
+                    stock.unlink()
+                    raise RuntimeError(magisk.PATCHED_READ)
+                return f"Read {part}{b.slot_suffix} straight off the phone."
             if not pkg_path:
                 raise RuntimeError("Choose the package for the running build.")
             pk = packages.detect(Path(pkg_path))
@@ -1088,8 +1161,7 @@ class FlashTab(Tab):
                                        f"{b.build_id}. Download the factory image for {b.build_id}.")
                 packages.extract_from_factory(pk, part, stock)
                 return f"Extracted {part}.img from the factory image for {b.build_id}."
-            fp = pk.metadata.get("post-build", "")
-            if fp and fp != b.fingerprint:
+            if not packages.fingerprint_matches(pk, b.fingerprint):
                 raise RuntimeError("The ROM zip's post-build fingerprint doesn't match the running build. Use the "
                                    "zip that is installed.")
             if not self.app.tools.available("payload-dumper"):
@@ -1108,9 +1180,10 @@ class FlashTab(Tab):
         if not self.build or not self.root_part:
             info(self, "Root", "Do steps 1 to 3 first.")
             return
-        if not self.root_check_profile():
+        dev = self.dev
+        if not self.root_check_profile() or self.root_serial != dev.serial:
             return
-        stock = magisk.stock_path(self.dev.serial, self.build.build_id, self.root_part)
+        stock = magisk.stock_path(dev.serial, self.build.build_id, self.root_part)
         if not stock.is_file():
             info(self, "Root", "Get the stock image first (step 3).")
             return
@@ -1123,11 +1196,18 @@ class FlashTab(Tab):
                 r = o.install([str(fetched.path)], reinstall=True)
                 if not r.ok:
                     raise RuntimeError(r.text)
-            return o.push(str(stock), "/sdcard/Download/")
+            before = set(o.list_download_dir())
+            return o.push(str(stock), "/sdcard/Download/"), before
 
-        self.job(work, lambda r: self.root_status.setText(
-            "Stock image is in /sdcard/Download. In the Magisk app: Install, Select and patch a file, pick it. "
-            "Then step 5." if r.ok else "Push failed: " + r.text))
+        def done(res):
+            r, before = res
+            if r.ok and self.root_serial == dev.serial and self.root_before is None:
+                self.root_before = before
+            self.root_status.setText(
+                "Stock image is in /sdcard/Download. In the Magisk app: Install, Select and patch a file, pick it. "
+                "Then step 5." if r.ok else "Push failed: " + r.text)
+
+        self.job(work, done, dev=dev)
 
     def root_pull(self) -> None:
         if not self.build or not self.root_part:
@@ -1135,12 +1215,15 @@ class FlashTab(Tab):
         serial, b, part = self.dev.serial, self.build, self.root_part
         stock = magisk.stock_path(serial, b.build_id, part)
         patched = magisk.patched_path(serial, b.build_id, part)
+        before = self.root_before or set()
 
         def work(w):
             o = self.app.ops(w)
-            name = magisk.newest_patched(o.list_download_dir())
+            # Files from before step 4 were patched for an earlier build and would not boot this one.
+            name = magisk.newest_patched([n for n in o.list_download_dir() if n not in before])
             if not name:
-                raise RuntimeError("No magisk_patched-*.img in /sdcard/Download yet. Patch in the Magisk app first.")
+                raise RuntimeError("No new magisk_patched-*.img in /sdcard/Download yet. Patch the image from step 4 "
+                                   "in the Magisk app first.")
             r = o.pull(f"/sdcard/Download/{name}", str(patched))
             if not r.ok:
                 raise RuntimeError(r.text)
@@ -1184,13 +1267,14 @@ class FlashTab(Tab):
                           self.plan_text(lambda o: o.flash(part, str(p), "active")) +
                           "\n\nRelock is disabled for this device after this."):
             return
-        serial = self.dev.serial
 
-        def after():
-            self.state().record_magisk_flash()
-            magisk.cleanup_old_builds(serial)
+        def fn(o):
+            if not o.dry:               # before the flash: a failed one may still have written something
+                DeviceState(o.serial).record_magisk_flash()
+            return o.flash(part, str(p), "active")
 
-        self.run_ops(lambda o: o.flash(part, str(p), "active"), "Patched image flashed. Reboot to system.", after)
+        self.run_ops(fn, "Patched image flashed. Reboot to system.",
+                     lambda st: magisk.cleanup_old_builds(st.serial), what=f"Flashing the patched {part}")
 
     def root_restore(self) -> None:
         found = magisk.latest_saved_stock(self.dev.serial)
@@ -1205,16 +1289,28 @@ class FlashTab(Tab):
         if not self.guard(f"Flash the saved stock {part} back ({stock.parent.name})",
                           self.plan_text(lambda o: o.flash(part, str(stock), "active"))):
             return
-        self.run_ops(lambda o: o.flash(part, str(stock), "active"), "Stock image restored. Reboot to system.")
+        self.run_ops(lambda o: o.flash(part, str(stock), "active"), "Stock image restored. Reboot to system.",
+                     what=f"Restoring the stock {part}")
 
     # ================================================================ samsung
 
     def heimdall(self, args: list[str], writes: bool) -> None:
+        if writes and not self.app.claim(self, "heimdall", "heimdall"):
+            return
+
         def done(r):
+            if writes:
+                self.app.release("heimdall")
             self.h_lab.setText(r.text[-3000:] or f"exit {r.code}")
             if "print-pit" in args:
                 show_text(self, "PIT", r.text)
-        self.job(lambda _w: self.app.runner.run_blocking(Command("heimdall", args, writes=writes)), done)
+        def failed(err: str):
+            if writes:
+                self.app.release("heimdall")
+            self.job_failed(err)
+
+        self.job(lambda _w: self.app.runner.run_blocking(Command("heimdall", args, writes=writes)), done,
+                 failed=failed)
 
     def extract_tar_md5(self) -> None:
         src = pick_file(self, "Samsung firmware", "Odin firmware (*.tar.md5 *.tar);;All files (*)")
@@ -1254,7 +1350,8 @@ class FlashTab(Tab):
         img = pick_file(self, f"File for {part}", "Images (*.img *.bin);;All files (*)")
         if not img:
             return
-        dev = self.dev or _SamsungDummy()
+        # heimdall talks to whichever phone is in download mode, not to the one selected in the list.
+        dev = self.dev if self.dev and self.dev.state == "download" else _SamsungDummy()
         if not typed_confirm(self, dev, f"heimdall flash --{part} {Path(img).name}",
                              f"heimdall flash --{part} {img}",
                              ["heimdall can't target a serial; make sure only one Samsung phone is in download mode.",

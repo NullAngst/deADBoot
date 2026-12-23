@@ -189,12 +189,13 @@ class FdroidTab(Tab):
         if confirm_device(self, dev, "Get Shizuku onto the phone (its Play listing if Play is present, otherwise "
                                      "the latest GitHub release)"):
             self.status.setText("Checking the phone...")
-            self.app.jobs.run(work, done, self.job_failed, self.status.setText)
+            self.job(work, done, self.status.setText, dev=dev)
 
     def install_client(self) -> None:
+        dev = self.dev
         keys = [self.client()] + (["installwithoptions"] if self.iwo.isChecked() else [])
         labels = [guide.CLIENT_LABELS.get(k, "Install With Options") for k in keys]
-        if not confirm_device(self, self.dev, "Download and install: " + ", ".join(labels)):
+        if not confirm_device(self, dev, "Download and install: " + ", ".join(labels)):
             return
 
         def work(w):
@@ -222,10 +223,11 @@ class FdroidTab(Tab):
             self.status.setText("<br>".join(lines) + "<br>Next: 3. Start Shizuku.")
 
         self.status.setText("Checking the phone...")
-        self.app.jobs.run(work, done, self.job_failed, self.status.setText)
+        self.job(work, done, self.status.setText, dev=dev)
 
     def start_shizuku(self) -> None:
-        if not self.dev or not self.dev.adb_ready:
+        dev = self.dev
+        if not dev or not dev.adb_ready:
             return
         root = self.root_mode.isVisible() and self.root_mode.isChecked()
 
@@ -243,8 +245,8 @@ class FdroidTab(Tab):
             else:
                 warn(self, "Shizuku", (r.err or r.out)[-1500:])
 
-        if confirm_device(self, self.dev, "Start the Shizuku service" + (" in root mode" if root else "")):
-            self.job(work, done)
+        if confirm_device(self, dev, "Start the Shizuku service" + (" in root mode" if root else "")):
+            self.job(work, done, dev=dev)
 
     def check_status(self) -> None:
         client, label = self.client(), self.client_label()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -139,20 +140,33 @@ class BackupTab(Tab):
 
         def work(_w):
             tmp = Path(tempfile.mkdtemp(prefix="deadboot-ab-"))
-            tar = tmp / "backup.tar"
-            if password:
-                r = self.app.runner.run_blocking(Command("abe", ["unpack", src, str(tar), password]), quiet=True)
-                if not r.ok:
-                    raise RuntimeError("abe failed: " + r.text[-500:])
-            else:
-                abfile.to_tar(Path(src), tar)
-            n = abfile.extract_tar(tar, Path(dest))
-            tar.unlink(missing_ok=True)
-            return n
+            try:
+                tar = tmp / "backup.tar"
+                if password:
+                    r = self.app.runner.run_blocking(Command("abe", ["unpack", src, str(tar), password]), quiet=True)
+                    if not r.ok:
+                        raise RuntimeError("abe failed: " + r.text[-500:])
+                else:
+                    abfile.to_tar(Path(src), tar)
+                skipped: list[str] = []
+                return abfile.extract_tar(tar, Path(dest), skipped), skipped
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)      # the unpacked copy of someone's data
 
-        self.job(work, lambda n: info(self, "Extracted", f"{n} file(s) extracted to {dest}."))
+        def done(res):
+            n, skipped = res
+            text = f"{n} file(s) extracted to {dest}."
+            if skipped:
+                for name in skipped:
+                    self.app.runner.line.emit(f"! not extracted: {name}")
+                text += (f"\n\n{len(skipped)} entries were left out: links that point outside the folder, or files "
+                         "that could not be written. They are listed in the log.")
+            info(self, "Extracted", text)
+
+        self.job(work, done)
 
     def pull_all_apks(self) -> None:
+        dev = self.dev
         dest = pick_dir(self, "Save every user app's APKs into which folder? (one folder per package)")
         if not dest:
             return
@@ -171,4 +185,5 @@ class BackupTab(Tab):
                         count += 1
             return len(pkgs), count
 
-        self.job(work, lambda res: info(self, "APKs", f"{res[1]} APK file(s) from {res[0]} app(s) saved to {dest}."))
+        self.job(work, lambda res: info(self, "APKs", f"{res[1]} APK file(s) from {res[0]} app(s) saved to {dest}."),
+                 dev=dev)
