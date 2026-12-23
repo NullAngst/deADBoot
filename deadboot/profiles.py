@@ -19,6 +19,8 @@ KNOWN_KEYS = {
     "xda_url", "verify", "signature", "relock_supported", "root_supported", "min_fastboot", "pixel_only",
     "checklist", "pre_steps", "post_steps", "kind",
 }
+LIST_KEYS = {"package_types", "checklist", "pre_steps", "post_steps"}
+BOOL_KEYS = {"relock_supported", "root_supported", "pixel_only"}
 SIG_KEYS = {"namespace", "identity", "key_url", "key_file_name", "signature_suffix", "expect"}
 STEP_KEYS = {"text", "action", "to"}
 
@@ -61,6 +63,12 @@ def validate(raw: dict, source: str) -> Profile:
     for req in ("id", "name"):
         if not isinstance(raw.get(req), str) or not raw[req]:
             raise ProfileError(f"{source}: '{req}' is required")
+    for key, value in raw.items():
+        want, words = (list, "a list in [brackets]") if key in LIST_KEYS else \
+            (bool, "true or false") if key in BOOL_KEYS else (dict, "a [signature] table") if key == "signature" else \
+            (str, "text in quotes")
+        if not isinstance(value, want):
+            raise ProfileError(f"{source}: '{key}' must be {words}")
     verify = raw.get("verify", "sha256")
     if verify not in VERIFY_METHODS:
         raise ProfileError(f"{source}: verify must be one of {', '.join(sorted(VERIFY_METHODS))}")
@@ -70,7 +78,7 @@ def validate(raw: dict, source: str) -> Profile:
     if bad:
         raise ProfileError(f"{source}: unknown package type(s) {', '.join(bad)}")
     sig = raw.get("signature", {})
-    if not isinstance(sig, dict) or set(sig) - SIG_KEYS:
+    if set(sig) - SIG_KEYS:
         raise ProfileError(f"{source}: [signature] has unknown keys {', '.join(sorted(set(sig) - SIG_KEYS))}")
     if verify == "ssh-keygen" and not (sig.get("namespace") and sig.get("identity")):
         raise ProfileError(f"{source}: ssh-keygen verification needs signature.namespace and signature.identity")
@@ -98,7 +106,7 @@ def validate(raw: dict, source: str) -> Profile:
 def load_file(path: Path) -> Profile:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as exc:
+    except ValueError as exc:              # not TOML, or not UTF-8
         raise ProfileError(f"{path.name}: {exc}") from exc
     prof = validate(raw, path.name)
     prof.source = path

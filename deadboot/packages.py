@@ -8,6 +8,7 @@ through the runner; nothing here implements cryptography itself.
 from __future__ import annotations
 
 import re
+import shutil
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +56,8 @@ class PackageInfo:
             devs += self.android_info.get(key, [])
         for key in ("pre-device",):
             if self.metadata.get(key):
-                devs += [d.strip() for d in self.metadata[key].split(",") if d.strip()]
+                # Android's build tools join the devices of a shared OTA with "|".
+                devs += [d.strip() for d in re.split(r"[|,]", self.metadata[key]) if d.strip()]
         devs += self.asserted_devices
         seen, out = set(), []
         for d in devs:
@@ -282,6 +284,12 @@ def image_header_kind(path: Path) -> str:
     return ""
 
 
+def fingerprint_matches(pkg: PackageInfo, fingerprint: str) -> bool:
+    """Whether the package's post-build fingerprint is this one. A package that names none counts as a match."""
+    builds = {b.strip() for b in pkg.metadata.get("post-build", "").split("|") if b.strip()}
+    return not builds or fingerprint in builds
+
+
 def build_matches(pkg_build: str, device_build_id: str, device_incremental: str = "") -> bool:
     pb = pkg_build.lower()
     return bool(pb) and pb in {device_build_id.lower(), device_incremental.lower()}
@@ -295,25 +303,27 @@ def extract_from_factory(pkg: PackageInfo, partition: str, dest: Path) -> Path:
     want = f"{partition}.img"
     if pkg.path.is_dir():
         with zipfile.ZipFile(pkg.inner_zip) as inner:
-            with inner.open(want) as src, dest.open("wb") as out:
-                _copy(src, out)
-        return dest
+            return _extract_image(inner, want, dest)
     with zipfile.ZipFile(pkg.path) as outer, outer.open(pkg.inner_zip) as fh, zipfile.ZipFile(fh) as inner:
-        with inner.open(want) as src, dest.open("wb") as out:
-            _copy(src, out)
-    return dest
+        return _extract_image(inner, want, dest)
 
 
 def extract_member(zip_path: Path, member: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path) as zf, zf.open(member) as src, dest.open("wb") as out:
-        _copy(src, out)
+    with zipfile.ZipFile(zip_path) as zf:
+        return _extract_image(zf, member, dest)
+
+
+def _extract_image(zf: zipfile.ZipFile, member: str, dest: Path) -> Path:
+    """Write to a temporary name first: these files get flashed, so a full disk or a bad zip must not leave
+    half of one under the real name."""
+    if member not in zf.namelist():
+        raise ValueError(f"The package has no {member}.")
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with zf.open(member) as src, part.open("wb") as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
     return dest
-
-
-def _copy(src, out) -> None:
-    while True:
-        block = src.read(1 << 20)
-        if not block:
-            break
-        out.write(block)

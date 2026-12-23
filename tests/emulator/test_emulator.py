@@ -167,10 +167,10 @@ def test_debloat_remove_and_restore_system_app(ops, tmp_path):
     st = DeviceState(SERIAL, base=tmp_path)
     s = ops.debloat([target], "remove", debloat.load_protected(), st, "emu")
     assert s.done == [target], s
-    assert target not in ops.installed_package_names(include_disabled=False)
+    assert target not in ops.installed_package_names()
     r = ops.restore_package(target, "remove")
     assert r.ok, r.text
-    assert target in ops.installed_package_names(include_disabled=False)
+    assert target in ops.installed_package_names()
 
 
 def test_logcat_capture(runner, qapp):

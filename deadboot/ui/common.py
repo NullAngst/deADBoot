@@ -28,6 +28,7 @@ class App:
         self.window = None
         self.current = None        # DeviceInfo
         self.prompt = None         # PhonePrompt, set by the window
+        self.busy: dict[str, str] = {}      # serial -> the flashing job or recipe running on it
 
     def attach_prompt(self, ops: DeviceOps) -> DeviceOps:
         """Show the ops' "do this on the phone" instructions in a window."""
@@ -36,10 +37,27 @@ class App:
         return ops
 
     def ops(self, worker=None, planning: bool = False) -> DeviceOps:
-        serial = self.current.serial if self.current else ""
+        """Device operations for a job. The phone is the one the job was started for, never whichever is
+        selected by the time the job runs: the list moves on to another phone when one drops off USB."""
+        if worker is not None and worker.serial is not None:
+            serial = worker.serial
+        else:
+            serial = self.current.serial if self.current else ""
         return self.attach_prompt(DeviceOps(self.runner, serial, planning=planning,
                                             cancel=worker.cancel if worker else None,
                                             mode_hint=self.current.state if self.current else "device"))
+
+    def claim(self, parent, serial: str, what: str) -> bool:
+        """Reserve a phone for one flashing job or recipe. Two at once would mix their commands."""
+        if serial in self.busy:
+            warn(parent, "Busy", f"{self.busy[serial]} is still running on this phone. Wait for it to finish, or "
+                                 "stop it first.")
+            return False
+        self.busy[serial] = what
+        return True
+
+    def release(self, serial: str) -> None:
+        self.busy.pop(serial, None)
 
 
 def open_url(url: str) -> None:
@@ -205,8 +223,12 @@ class Tab(QWidget):
     def on_device(self, dev) -> None:
         pass
 
-    def job(self, fn: Callable, done: Callable | None = None, progress: Callable | None = None):
-        return self.app.jobs.run(fn, done, self.job_failed, progress)
+    def job(self, fn: Callable, done: Callable | None = None, progress: Callable | None = None, dev=None,
+            failed: Callable[[str], None] | None = None):
+        """Run fn in the background for one phone: dev, or the selected one. Pass dev when a dialog came first,
+        so the job goes to the phone the person confirmed."""
+        dev = dev or self.app.current
+        return self.app.jobs.run(fn, done, failed or self.job_failed, progress, dev.serial if dev else "")
 
     def job_failed(self, err: str) -> None:
         self.app.runner.line.emit("! " + err.splitlines()[0])

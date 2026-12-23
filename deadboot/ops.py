@@ -27,6 +27,10 @@ REBOOT_TARGETS = ("system", "bootloader", "fastbootd", "recovery", "sideload")
 USB_DROPPED = re.compile(r"AdbWriteEndpointSync|AdbReadEndpointSync|semaphore timeout|write to device failed|"
                          r"status read failed|no such device|connection reset|protocol fault|"
                          r"failed to (?:read|write)", re.I)
+# How adb sideload ends when recovery hangs up after reading what it needed. LineageOS's install pages list
+# these as normal: https://wiki.lineageos.org/devices/raven/install/
+SIDELOAD_HUNG_UP = re.compile(r"Total xfer|failed to read command: (?:Success|No error|Undefined error: 0)", re.I)
+POLL_TIMEOUT_S = 30        # adb devices and fastboot devices answer in well under this unless adb is stuck
 VISIBLE_WAIT_S = 30        # a phone that just rebooted can take this long to show up again
 GONE_WAIT_S = 20           # how long a rebooting phone can take to drop off USB
 SETTLE_S = 2.0             # pause after a phone reappears in fastboot, before the next command
@@ -117,11 +121,24 @@ class DeviceOps:
         self.plan: list[PlanItem] = []
         self.step_no = -1
         self.mode_hint = mode_hint     # planning: the mode we assume the device is in
+        # Dry run: the mode the phone would be in after the reboots printed so far. None until the first one.
+        # From then on the phone isn't asked anything, since it never actually left its real mode.
+        self.dry_mode: str | None = None
         self.on_status: Callable[[str], None] | None = None
         self.on_prompt: Callable[[str], None] | None = None       # show "do this on the phone" instructions
         self.on_prompt_done: Callable[[], None] | None = None
 
     # ------------------------------------------------------------ plumbing
+
+    @property
+    def dry(self) -> bool:
+        """Dry run: commands that change the phone are printed, not run, so nothing may wait for their effect."""
+        return not self.planning and bool(self.runner.dry_run)
+
+    @property
+    def _blind(self) -> bool:
+        """The phone's answers would say nothing about the step being shown."""
+        return self.planning or self.dry_mode is not None
 
     def status(self, text: str) -> None:
         if self.planning:
@@ -159,8 +176,9 @@ class DeviceOps:
         return self.runner.run_blocking(cmd, on_line=on_line, cancel=self.cancel)
 
     def _query(self, cmd: Command) -> Result | None:
-        """Read-only lookups. In planning they are skipped (they answer nothing useful about the future)."""
-        if self.planning:
+        """Read-only lookups. Skipped in planning and after a dry-run reboot: they'd describe the phone as it
+        is now, not as it would be at this step."""
+        if self._blind:
             return None
         return self.runner.run_blocking(cmd, quiet=True, cancel=self.cancel)
 
@@ -204,15 +222,18 @@ class DeviceOps:
         return parsers.parse_getvar(r.text) if r else {}
 
     def state(self) -> str | None:
-        """Current mode of this serial, from adb devices and fastboot devices."""
+        """Current mode of this serial, from adb devices and fastboot devices. Not cut short by Stop: half an
+        answer looks like a phone that went away, which the waits below would take for success."""
         if self.planning:
             return self.mode_hint
-        r = self.runner.run_blocking(Command("adb", ["devices", "-l"]), quiet=True)
+        if self.dry_mode is not None:
+            return self.dry_mode
+        r = self.runner.run_blocking(Command("adb", ["devices", "-l"], timeout_s=POLL_TIMEOUT_S), quiet=True)
         for d in parsers.parse_adb_devices(r.out):
             if d.serial == self.serial:
                 return d.state
         if self.runner.tools.available("fastboot"):
-            r = self.runner.run_blocking(Command("fastboot", ["devices"]), quiet=True)
+            r = self.runner.run_blocking(Command("fastboot", ["devices"], timeout_s=POLL_TIMEOUT_S), quiet=True)
             for d in parsers.parse_fastboot_devices(r.text):
                 if d.serial == self.serial:
                     if d.state == "bootloader":
@@ -225,6 +246,9 @@ class DeviceOps:
         """Wait until the device reaches a mode. 'fastboot' accepts bootloader or fastbootd."""
         if self.planning:
             self.mode_hint = "device" if want == "system" else want
+            return True
+        if self.dry_mode is not None:
+            self.dry_mode = {"system": "device", "fastboot": "bootloader"}.get(want, want)
             return True
         accept = {want}
         if want == "fastboot":
@@ -331,6 +355,9 @@ class DeviceOps:
                     "fastbootd": ["reboot", "fastboot"], "recovery": ["reboot", "recovery"],
                     "sideload": ["reboot", "sideload"]}[to]
             res = self.adb(args, writes=True)
+        if self.dry and res.ok:
+            self.dry_mode = {"system": "device"}.get(to, to)
+            return res
         if res.ok and wait and to == "recovery":
             return self._wait_recovery(res, mode)
         if res.ok and wait:
@@ -376,6 +403,9 @@ class DeviceOps:
         if self.planning:
             self.note(f"Waits up to {CONFIRM_WAIT_S // 60} minutes for you to confirm the {verb} on the phone")
             return Result(0, "", "", dry=True)
+        if self.dry:
+            self.status(f"A real run waits here for you to confirm the {verb} on the phone")
+            return Result(0, "", "", dry=True)
         self.prompt(UNLOCK_PROMPT if want == "unlocked" else LOCK_PROMPT)
         try:
             deadline = time.monotonic() + CONFIRM_WAIT_S
@@ -405,7 +435,7 @@ class DeviceOps:
         # fastboot only acts on these flags for vbmeta images; keep them off every other partition.
         extra = ["--disable-verity", "--disable-verification"] if disable_verity and \
             partition.startswith("vbmeta") else []
-        if self.planning:
+        if self._blind:
             target = partition if slots != "active" else f"{partition}_<active slot>"
             args = extra + ["flash"] + (["--slot=all"] if slots == "all" else []) + [target, image]
             self.note(f"(reboots to fastbootd first if {partition} is a logical partition)")
@@ -421,6 +451,8 @@ class DeviceOps:
             r = self.reboot("fastbootd")
             if not r.ok:
                 return r
+            if self.dry:
+                return self.flash(partition, image, slots, disable_verity)
         elif partition in BOOTLOADER_ONLY and mode == "fastbootd":
             r = self.reboot("bootloader")
             if not r.ok:
@@ -437,14 +469,17 @@ class DeviceOps:
         return self.fastboot(args, writes=True)
 
     def boot_image(self, image: str) -> Result:
-        return self.fastboot(["boot", image], writes=True)
+        r = self.fastboot(["boot", image], writes=True)
+        if self.dry:
+            self.dry_mode = "device"
+        return r
 
     def has_recovery_partition(self) -> bool | None:
         """Ask the bootloader whether a recovery partition exists. None while planning.
 
         Many A/B devices, Pixels included, have none: recovery lives in boot or vendor_boot. has-slot only
         proves anything when it says yes, since some bootloaders answer no for partitions that don't exist."""
-        if self.planning:
+        if self._blind:
             return None
         if (self.getvar("has-slot:recovery") or "").strip().lower() == "yes":
             return True
@@ -453,10 +488,19 @@ class DeviceOps:
                 return True
         return False
 
+    def has_init_boot(self) -> str | None:
+        """'yes' or 'no' from the bootloader, or None when it doesn't answer at all."""
+        var = self.getvar("has-slot:init_boot")
+        if var is not None or self.getvar("product") is None:
+            return var
+        # Phones without A/B slots don't know has-slot. Ask about the partition itself.
+        return "yes" if self.getvar("partition-size:init_boot") else "no"
+
     def install_recovery(self, image: str) -> tuple[Result, str]:
         """Get the ROM's recovery running, starting from the bootloader.
 
-        Returns the result and the partition written ('' when the image was only booted).
+        Returns the result and the partition written, or that a failed flash may have half written ('' when
+        the image was only booted).
         - vendor_boot image: flashed to vendor_boot (active slot). fastboot boot can't start one.
         - boot/recovery image, device has a recovery partition: booted once, nothing written.
         - boot/recovery image, no recovery partition: flashed to boot (active slot), which is what
@@ -480,14 +524,17 @@ class DeviceOps:
                           "there:")
             elif has_rec:
                 self.status("The phone has a recovery partition; booting the image once, nothing is written")
-                return self.boot_image(image), ""
+                r = self.boot_image(image)
+                if self.dry:
+                    self.dry_mode = "recovery"
+                return r, ""
             else:
                 self.status("No recovery partition on this phone (recovery lives in boot); flashing the "
                             "image to boot")
             part = "boot"
         r = self.flash(part, image, "active")
         if not r.ok:
-            return r, ""
+            return r, part
         rb = self.reboot("recovery", wait=False)
         if not rb.ok:
             return Result(rb.code, r.out, f"{part} was flashed, but the reboot to recovery failed: "
@@ -528,7 +575,10 @@ class DeviceOps:
         return r
 
     def fastboot_update(self, zip_path: str, wipe: bool) -> Result:
-        return self.fastboot((["-w"] if wipe else []) + ["update", zip_path], writes=True, wipes=wipe)
+        r = self.fastboot((["-w"] if wipe else []) + ["update", zip_path], writes=True, wipes=wipe)
+        if self.dry:
+            self.dry_mode = "device"         # fastboot update ends with a reboot
+        return r
 
     def flash_all(self, script_dir: str, keep_data: bool = False) -> Result:
         """Run the package's own flash-all script against this serial."""
@@ -545,7 +595,10 @@ class DeviceOps:
             self.note("Using a copy of the script with the -w wipe flag removed. Keeping data across a "
                       "downgrade or a ROM switch usually fails.")
         cmd = Command("script", [str(run)], self.serial, writes=True, cwd=str(script.parent))
-        return self._exec(cmd, wipes=not keep_data)
+        r = self._exec(cmd, wipes=not keep_data)
+        if self.dry:
+            self.dry_mode = "bootloader"
+        return r
 
     # ------------------------------------------------------------ recovery
 
@@ -553,11 +606,17 @@ class DeviceOps:
         if accept_unsigned:
             self.note("Recovery may warn the package is not signed with its key. That is expected for "
                       "Google apps packages and Magisk: choose Yes on the phone.")
+        if self.dry:
+            self.dry_mode = "recovery"
+            return self.adb(["sideload", zip_path], writes=True)
         self.prompt(SIDELOAD_PROMPT.format(name=Path(zip_path).name))
         try:
             r = self.adb(["sideload", zip_path], writes=True, timeout=None)
-            if not self.planning and not r.ok and "Total xfer" in r.text:
-                # Some recoveries close the connection after a successful transfer; adb then exits non-zero.
+            if not self.planning and not r.ok and SIDELOAD_HUNG_UP.search(r.text):
+                # Recovery closes the connection once it has read what it needs; adb then exits non-zero.
+                # adb can't tell that from a failed install, so the phone's own screen has the last word.
+                self.status("adb lost the connection at the end, which is normal. Check that the phone says "
+                            "Install completed with status 0")
                 r = Result(0, r.out, r.err)
             if self.planning:
                 self.note("Then waits for the phone to finish installing and leave sideload mode")
@@ -663,12 +722,10 @@ class DeviceOps:
             out.add(debloat_mod.component_package(ime))
         return out
 
-    def installed_package_names(self, include_disabled: bool = True) -> set[str]:
-        if self.planning:
-            return set()
-        names = parsers.parse_package_names(self.qshell("pm list packages -u" if include_disabled
-                                                        else "pm list packages"))
-        return names
+    def installed_package_names(self) -> set[str]:
+        """Packages installed for the user, disabled ones included. Not pm's -u, which also lists packages
+        that were already removed: a second debloat run then failed on every one of them."""
+        return parsers.parse_package_names(self.qshell("pm list packages"))
 
     def debloat(self, packages: list[str], mode: str, protected: set[str], record=None,
                 model: str = "") -> DebloatSummary:
@@ -677,6 +734,8 @@ class DeviceOps:
         summary = DebloatSummary()
         guard = set(protected) | self.dynamic_protected()
         installed = self.installed_package_names()
+        if not installed and not self._blind:
+            raise OpError("The phone did not return its package list, so nothing was changed.")
         if self.planning:
             self.note("Packages on the list that are not installed are skipped and listed in the summary.")
         for pkg in packages:
@@ -685,7 +744,7 @@ class DeviceOps:
                 if self.planning:
                     self.note(f"refused (do-not-touch list): {pkg}")
                 continue
-            if not self.planning and pkg not in installed:
+            if not self._blind and pkg not in installed:
                 summary.skipped.append(pkg)
                 continue
             args = debloat_mod.remove_cmd(pkg) if mode == "remove" else debloat_mod.disable_cmd(pkg)
@@ -693,7 +752,7 @@ class DeviceOps:
             ok = r.ok and ("Failure" not in r.text) and ("Error" not in r.text)
             if ok:
                 summary.done.append(pkg)
-                if record is not None and not self.planning:
+                if record is not None and not r.dry:
                     record.record_debloat(pkg, mode, model)
             else:
                 summary.failed.append(pkg)
@@ -743,6 +802,8 @@ class DeviceOps:
         self.status(f"Starting Shizuku with {how}" + (" in root mode" if root else ""))
         remote = f"su -c {remote_quote(starter)}" if root else starter
         r = self.shell(remote, writes=True, timeout=60)
+        if r.dry:
+            return r
         if r.ok or "shizuku_starter exit with 0" in r.text or "info: shizuku_starter" in r.text:
             time.sleep(1.5)
             if self.shizuku_running():
@@ -761,8 +822,14 @@ class DeviceOps:
         r = self.shell(f"su -c {remote_quote(script)}", writes=False, timeout=120)
         if not r.ok:
             return r
-        p = self.pull(remote_tmp, local)
+        # Pull next to the target and rename, so a dropped cable can't leave half an image saved as the stock one.
+        part = Path(local + ".part")
+        p = self.pull(remote_tmp, str(part))
         self.shell(f"su -c {remote_quote(f'rm -f {remote_tmp}')}")
+        if p.ok and part.is_file():
+            part.replace(local)
+        else:
+            part.unlink(missing_ok=True)
         return p
 
     def partition_names(self) -> set[str] | None:
@@ -778,7 +845,8 @@ class DeviceOps:
         return None
 
     def list_download_dir(self) -> list[str]:
-        return [ln.strip() for ln in self.qshell("ls -1 /sdcard/Download/").splitlines() if ln.strip()]
+        """File names in Download, newest first."""
+        return [ln.strip() for ln in self.qshell("ls -1t /sdcard/Download/").splitlines() if ln.strip()]
 
 
 def strip_wipe(script_text: str) -> str:

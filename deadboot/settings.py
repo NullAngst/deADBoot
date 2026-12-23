@@ -31,7 +31,7 @@ class Settings:
         if path.is_file():
             try:
                 raw = tomllib.loads(path.read_text(encoding="utf-8"))
-            except (OSError, tomllib.TOMLDecodeError):
+            except (OSError, ValueError):       # unreadable, not UTF-8, or not TOML
                 return s
             known = {f.name: f.type for f in fields(cls)}
             for key, value in raw.items():
@@ -45,6 +45,3 @@ class Settings:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(tomlw.dumps(asdict(self)), encoding="utf-8")
         tmp.replace(path)
-
-    def effective_cache_dir(self) -> Path:
-        return Path(self.cache_dir) if self.cache_dir else hostplatform.cache_dir()

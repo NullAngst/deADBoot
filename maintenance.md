@@ -10,9 +10,9 @@ A check to run every couple of months. deADBoot pins nothing, so the risk is dri
 
 ## 1. CI and builds
 
-1. Open the Actions tab and run the Build workflow by hand (workflow_dispatch). All four jobs should be green: Linux, emulator, Windows, and release skipped.
+1. Open the Actions tab and run the Build workflow by hand on `main`. Linux, emulator and Windows should be green, and the finished builds are under Artifacts. The release job fails with "no release to attach to". That's expected on a branch, since it only publishes from a tag.
 2. If the Linux job fails at the runner itself, GitHub has probably retired `ubuntu-22.04`. Change `runs-on` in `.github/workflows/build.yml` to the oldest Ubuntu LTS runner still offered, since an AppImage only runs on systems with a glibc at least as new as the one it was built on.
-3. If the emulator job fails while starting the emulator, check which API level `build/latest-api.sh` picked. A brand-new API sometimes isn't ready in the emulator runner for a few weeks. That's the price of not pinning. Wait, or temporarily hardcode the previous level in the workflow and leave yourself a note in changes.md to remove it.
+3. If the emulator job fails while starting the emulator, check which API level `build/latest-api.sh` picked. A brand-new API sometimes isn't ready in the emulator runner for a few weeks. That's the price of not pinning. Wait, or temporarily hardcode the previous level in the workflow and leave yourself a note in CHANGELOG.md to remove it.
 4. If the Windows job fails at the smoke test, read the printed self-test log. "module not found" or a missing data file means PyInstaller left something out; add it with `--hidden-import` or `--add-data` in `build/windows.ps1`.
 5. Run the unit tests locally: `QT_QPA_PLATFORM=offscreen python -m pytest tests --ignore=tests/emulator`. If `test_window_fits_one_ordinary_monitor` fails, some new help text or button row is too wide: build help text with `para()` from `deadboot/ui/common.py`, and split long button rows.
 
@@ -51,7 +51,7 @@ Check these still resolve and return what `deadboot/downloads.py` expects:
 2.5. Common bloat list (`data/debloat-common.txt`): add new preloads you run into (carrier apps, new silent installers) and drop anything that turned out to matter, like a carrier app a feature depends on. Prefix lines (`com.vendor.*`) are only for vendors where every package is junk. `test_shipped_common_list_never_touches_protected` fails if the list overlaps the do-not-touch list.
 2.6. Shizuku client settings: open Droid-ify and Obtainium and check the Shizuku switch is still where `deadboot/shizukuguide.py` says (`CLIENT_SETTING`). That file is the one place the in-app guide, the recipe step and the README steps take those names from, apart from the README itself.
 3. Install failures: compare `INSTALL_FAILED_*` codes in the current AOSP `PackageManager.java` with `INSTALL_FAILURES` in `deadboot/parsers.py`. Add plain sentences for new ones worth decoding.
-4. udev: check your distro's rules package name hasn't changed (`android-sdk-platform-tools-common` on Kubuntu) and update `RULES_PACKAGES` in `deadboot/usbhelp.py`. Add any new phone maker's USB vendor ID to `VENDORS`.
+4. udev: check your distro's rules package name hasn't changed (`android-sdk-platform-tools-common` on Kubuntu, `android-udev-rules` on openSUSE) and update `RULES_PACKAGES` in `deadboot/usbhelp.py`. Add any new phone maker's USB vendor ID to `VENDORS`. If you change the rules file itself, save it and run `udevadm verify` on it (systemd 254 or newer), since udev drops a bad line without telling anyone.
 5. Re-test install, push/pull and scrcpy against the Pixel or the emulator.
 
 ## 6. Release check on the Pixel 9 Pro
@@ -62,7 +62,7 @@ Only run a real unlock or full flash if you're planning one anyway. Otherwise ti
 2. Boot an image without flashing (`fastboot boot`), using the stock `boot.img` from the matching factory image. It should come up normally.
 3. Magisk round trip on `init_boot`: read build, pick partition (expect `init_boot`), extract from the factory zip for the running build ID, push, patch in Magisk, pull, check passes. Flash only if you want root; otherwise stop after the check.
 4. Restore stock: dry-run it and confirm it targets `init_boot_<active slot>` with the saved image.
-5. Dry-run the GrapheneOS recipe and the factory-image flow and read every command.
+5. Dry-run the GrapheneOS recipe and the factory-image flow and read every command. It should go straight through without waiting for the phone, and the Flashing tab's relock line should say the same thing before and after.
 
 ## 7. Windows
 
@@ -73,6 +73,5 @@ Only run a real unlock or full flash if you're planning one anyway. Otherwise ti
 
 ## 8. Wrap up
 
-1. Bump `__version__` in `deadboot/__init__.py` to the date.
-2. Add an entry to changes.md.
-3. Tag `vYYYY.MM.DD` to publish. The release only goes out when the Linux, emulator and Windows jobs all pass.
+1. Add an entry to CHANGELOG.md, with the version in its heading if it's going out as a build.
+2. Publish it with the steps under Making a release in README.md. The version shown in the app comes from the tag, so there's nothing to bump in the code. The files only get attached when the Linux, emulator and Windows jobs all pass.

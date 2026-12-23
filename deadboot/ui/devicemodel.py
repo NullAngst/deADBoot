@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
 
 from .. import hostplatform, parsers
+from ..ops import POLL_TIMEOUT_S
 from ..runner import BUSY, Command, remote_quote
 
 FASTBOOT_SLOW_POLLS = 5    # with a phone already in fastboot, re-check fastboot on every 5th poll
@@ -115,11 +116,12 @@ class DeviceModel(QObject):
         def work(_w):
             runner = self.app.runner
             found: list[parsers.DeviceEntry] = []
-            r = runner.run_blocking(Command("adb", ["devices", "-l"]), quiet=True)
+            r = runner.run_blocking(Command("adb", ["devices", "-l"], timeout_s=POLL_TIMEOUT_S), quiet=True)
             found += parsers.parse_adb_devices(r.out)
             fastboot_checked = False
             if check_fastboot:
-                r = runner.run_blocking(Command("fastboot", ["devices"]), quiet=True, background=True)
+                r = runner.run_blocking(Command("fastboot", ["devices"], timeout_s=POLL_TIMEOUT_S), quiet=True,
+                                        background=True)
                 if r.code != BUSY:
                     fastboot_checked = True
                     for d in parsers.parse_fastboot_devices(r.text):
@@ -233,6 +235,9 @@ class DeviceModel(QObject):
                 return
             d = self.devices.get(serial)
             if not d:
+                return
+            if d.state != state:
+                self._details(d)        # it changed mode while this ran, so these answers are out of date
                 return
             props = info.get("props")
             if props:

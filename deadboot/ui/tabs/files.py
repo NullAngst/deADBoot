@@ -33,6 +33,7 @@ class QueueItem:
     remote: str
     local: str
     size: int | None
+    serial: str         # the phone it belongs to, which may not be the selected one when it runs
     status: str = "queued"
 
 
@@ -43,7 +44,8 @@ class FilesTab(Tab):
         super().__init__(app, parent)
         self.cwd = "/sdcard"
         self.queue: list[QueueItem] = []
-        self.active: int | None = None
+        self.rows: dict[int, int] = {}          # id(item) -> table row
+        self.active: QueueItem | None = None
         self.running = None
         lay = QVBoxLayout(self)
 
@@ -150,6 +152,8 @@ class FilesTab(Tab):
                 Command("adb", ["shell", remote_quote("ls", "-la", listing)], serial, timeout_s=30), quiet=True)
 
         def done(r):
+            if not self.dev or self.dev.serial != serial:
+                return                          # another phone was selected while this one was answering
             if not r.ok and not r.out:
                 warn(self, "Listing failed", r.text or f"Could not list {path}")
                 return
@@ -194,7 +198,11 @@ class FilesTab(Tab):
                 q = remote_quote("find", rem.rstrip("/") + "/", "-type", "f", "-exec", "stat", "-c", "%s %Y %n",
                                  "{}", "+")
                 r = self.app.runner.run_blocking(Command("adb", ["shell", q + " 2>/dev/null"], serial,
-                                                         timeout_s=600), quiet=True)
+                                                         timeout_s=1800), quiet=True)
+                if r.timed_out:
+                    # Half a list would look like a finished rescue with files missing.
+                    raise RuntimeError(f"Listing {rem} took over 30 minutes, so nothing was queued. Pull it in "
+                                       "smaller pieces.")
                 rows = parsers.parse_find_stat(r.out)
                 if rows:
                     base = posixpath.dirname(rem.rstrip("/")) or "/"
@@ -213,7 +221,7 @@ class FilesTab(Tab):
                 if mapper:
                     rel = mapper.map(rel)
                 local = dest / Path(*rel.split("/"))
-                self.queue.append(QueueItem("pull", remote, str(local), size))
+                self.queue.append(QueueItem("pull", remote, str(local), size, serial))
             if mapper:
                 mapper.write_report(dest, "/")
                 if mapper.renames:
@@ -225,18 +233,20 @@ class FilesTab(Tab):
         self.job(work, done)
 
     def push_files(self, paths: list[str] | None = None) -> None:
+        dev, cwd = self.dev, self.cwd           # the file dialog can outlast the phone's connection
         paths = paths or pick_files(self, "Files to push")
         for p in paths:
-            self.queue.append(QueueItem("push", self.cwd.rstrip("/") + "/", p, Path(p).stat().st_size
-                                        if Path(p).is_file() else None))
+            self.queue.append(QueueItem("push", cwd.rstrip("/") + "/", p, Path(p).stat().st_size
+                                        if Path(p).is_file() else None, dev.serial))
         if paths:
             self.render()
             self.run_queue()
 
     def push_folder(self) -> None:
+        dev, cwd = self.dev, self.cwd
         d = pick_dir(self, "Folder to push")
         if d:
-            self.queue.append(QueueItem("push", self.cwd.rstrip("/") + "/", d, None))
+            self.queue.append(QueueItem("push", cwd.rstrip("/") + "/", d, None, dev.serial))
             self.render()
             self.run_queue()
 
@@ -249,45 +259,55 @@ class FilesTab(Tab):
     def run_queue(self) -> None:
         if self.running and self.running.running():
             return
-        if not self.dev:
-            return
-        serial = self.dev.serial
         preserve = self.preserve.isChecked()
-        queue = self.queue
+        batch = [q for q in self.queue if q.status in ("queued", "failed")]
+        if not batch:
+            return
+
+        def transfer(w, item: QueueItem) -> str:
+            if item.direction == "pull":
+                target = winnames.long_path(Path(item.local)) if hostplatform.IS_WINDOWS and \
+                    len(item.local) > 240 else item.local
+                local = Path(target)
+                if item.size is not None and local.is_file() and local.stat().st_size == item.size:
+                    return "skipped (already there)"
+                local.parent.mkdir(parents=True, exist_ok=True)
+                args = ["pull"] + (["-a"] if preserve else []) + [item.remote, target]
+            else:
+                args = ["push", item.local, item.remote]
+            r = self.app.runner.run_blocking(Command("adb", args, item.serial, writes=item.direction == "push"),
+                                             cancel=w.cancel)
+            return "dry run, not sent" if r.dry else "done" if r.ok else "failed"
 
         def work(w):
-            for idx, item in enumerate(queue):
+            for item in batch:
                 if w.cancel.is_set():
                     break
-                if item.status not in ("queued", "failed"):
-                    continue
-                w.progress.emit((idx, "running"))
-                if item.direction == "pull":
-                    local = Path(item.local)
-                    if item.size is not None and local.is_file() and local.stat().st_size == item.size:
-                        w.progress.emit((idx, "skipped (already there)"))
-                        continue
-                    local.parent.mkdir(parents=True, exist_ok=True)
-                    target = winnames.long_path(local) if hostplatform.IS_WINDOWS and len(str(local)) > 240 \
-                        else str(local)
-                    args = ["pull"] + (["-a"] if preserve else []) + [item.remote, target]
-                else:
-                    args = ["push", item.local, item.remote]
-                r = self.app.runner.run_blocking(Command("adb", args, serial, writes=item.direction == "push"),
-                                                 cancel=w.cancel)
-                w.progress.emit((idx, "done" if r.ok else "failed"))
-            return None
+                w.progress.emit((item, "running"))
+                try:
+                    status = transfer(w, item)
+                except OSError as exc:          # one bad name or a full disk must not drop the rest of the queue
+                    self.app.runner.line.emit(f"! {item.remote}: {exc}")
+                    status = "failed"
+                w.progress.emit((item, status))
+            return w.cancel.is_set()
 
         def progress(ev):
-            idx, status = ev
-            self.queue[idx].status = status
-            self.active = idx if status == "running" else None
-            self.render_row(idx)
+            item, status = ev
+            item.status = status
+            self.active = item if status == "running" else None
+            row = self.rows.get(id(item))
+            if row is not None:
+                self.render_row(row)
 
-        self.running = self.job(work, lambda _r: self.queue_finished(), progress)
+        self.running = self.job(work, self.queue_finished, progress)
 
-    def queue_finished(self) -> None:
+    def queue_finished(self, stopped: bool = False) -> None:
         self.active = None
+        self.running = None
+        if not stopped and any(q.status == "queued" for q in self.queue):
+            self.run_queue()                    # added while the last batch was running
+            return
         failed = sum(1 for q in self.queue if q.status == "failed")
         done = sum(1 for q in self.queue if q.status in ("done", "skipped (already there)"))
         self.progress.setValue(100 if not failed else self.progress.value())
@@ -307,10 +327,11 @@ class FilesTab(Tab):
             self.running.stop()
 
     def clear_done(self) -> None:
-        self.queue[:] = [q for q in self.queue if q.status not in ("done", "skipped (already there)")]
+        self.queue[:] = [q for q in self.queue if q.status in ("queued", "running", "failed")]
         self.render()
 
     def render(self) -> None:
+        self.rows = {id(q): i for i, q in enumerate(self.queue)}
         self.table.setRowCount(len(self.queue))
         for i in range(len(self.queue)):
             self.render_row(i)
@@ -321,9 +342,9 @@ class FilesTab(Tab):
             self.table.setItem(i, col, QTableWidgetItem(text))
 
     def tick(self) -> None:
-        if self.active is None or self.active >= len(self.queue):
+        q = self.active
+        if q is None:
             return
-        q = self.queue[self.active]
         if q.direction == "pull" and q.size:
             try:
                 have = Path(q.local).stat().st_size

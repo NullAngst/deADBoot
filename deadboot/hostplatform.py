@@ -67,8 +67,21 @@ def logs_dir() -> Path:
     return data_dir() / "logs"
 
 
-def cache_dir() -> Path:
+_cache_override: Path | None = None
+
+
+def use_cache_dir(path: str) -> None:
+    """The Download cache folder from Settings. Empty goes back to the default."""
+    global _cache_override
+    _cache_override = Path(path) if path else None
+
+
+def default_cache_dir() -> Path:
     return data_dir() / "cache"
+
+
+def cache_dir() -> Path:
+    return _cache_override or default_cache_dir()
 
 
 def keys_dir() -> Path:
@@ -106,9 +119,12 @@ def flash_all_script_name() -> str:
 
 
 def script_command(script: Path) -> list[str]:
-    """How to run a vendor flash script without relying on its file mode."""
+    """How to run a vendor flash script without relying on its file mode.
+
+    Windows gets the bare name, since the runner starts the script in its own folder. cmd /c mangles a full path
+    that has a space and a bracket in it, which is what a second download is called: "caiman-install (1)"."""
     if IS_WINDOWS:
-        return ["cmd", "/c", str(script)]
+        return ["cmd", "/c", ".\\" + script.name]
     return ["bash", str(script)]
 
 

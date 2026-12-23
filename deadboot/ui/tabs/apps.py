@@ -81,11 +81,19 @@ class InstalledPage(QWidget):
             return
         include_system = self.system.isChecked()
 
-        def work(_w):
-            ops = self.tab.app.ops()
-            out = parsers.parse_pm_list(ops.qshell("pm list packages -3 -i --show-versioncode"))
+        def work(w):
+            ops = self.tab.app.ops(w)
+
+            def listing(which: str) -> list[parsers.PackageEntry]:
+                # --show-versioncode needs Android 8. Older versions print an error and no packages.
+                found = parsers.parse_pm_list(ops.qshell(f"pm list packages {which} -i --show-versioncode"),
+                                              system=which == "-s")
+                return found or parsers.parse_pm_list(ops.qshell(f"pm list packages {which} -i"),
+                                                      system=which == "-s")
+
+            out = listing("-3")
             if include_system:
-                out += parsers.parse_pm_list(ops.qshell("pm list packages -s -i --show-versioncode"), system=True)
+                out += listing("-s")
             disabled = parsers.parse_package_names(ops.qshell("pm list packages -d"))
             for p in out:
                 p.enabled = p.name not in disabled
@@ -122,11 +130,11 @@ class InstalledPage(QWidget):
                                ["The apps' data is deleted with them."]):
             return
 
-        def work(_w):
-            ops = self.tab.app.ops()
+        def work(w):
+            ops = self.tab.app.ops(w)
             return [(p, ops.uninstall(p, keep)) for p in pkgs]
 
-        self.tab.job(work, lambda res: (self.report(res), self.refresh()))
+        self.tab.job(work, lambda res: (self.report(res), self.refresh()), dev=dev)
 
     def report(self, res) -> None:
         bad = [p for p, r in res if not r.ok or "Failure" in r.text]
@@ -135,38 +143,43 @@ class InstalledPage(QWidget):
 
     def set_enabled(self, enable: bool) -> None:
         pkgs = self.selected()
-        if not pkgs or not confirm_device(self, self.tab.dev, ("Enable" if enable else "Disable") + ":\n" +
+        dev = self.tab.dev
+        if not pkgs or not confirm_device(self, dev, ("Enable" if enable else "Disable") + ":\n" +
                                           "\n".join(pkgs)):
             return
 
-        def work(_w):
-            ops = self.tab.app.ops()
+        def work(w):
+            ops = self.tab.app.ops(w)
             verb = ["pm", "enable", "--user", "0"] if enable else ["pm", "disable-user", "--user", "0"]
             return [(p, ops.adb(["shell"] + verb + [p], writes=True)) for p in pkgs]
 
-        self.tab.job(work, lambda res: (self.report(res), self.refresh()))
+        self.tab.job(work, lambda res: (self.report(res), self.refresh()), dev=dev)
 
     def pull(self) -> None:
         pkgs = self.selected()
+        dev = self.tab.dev
         if not pkgs:
             return
         dest = pick_dir(self, "Save APKs into which folder? (one folder per package)")
         if not dest:
             return
 
-        def work(_w):
-            ops = self.tab.app.ops()
+        def work(w):
+            ops = self.tab.app.ops(w)
             done = []
             for p in pkgs:
                 paths = ops.apk_paths(p)
                 target = Path(dest) / p
                 target.mkdir(parents=True, exist_ok=True)
-                for rp in paths:
-                    ops.pull(rp, str(target / Path(rp).name))
-                done.append((p, len(paths)))
+                good = sum(ops.pull(rp, str(target / rp.rsplit("/", 1)[-1])).ok for rp in paths)
+                done.append((p, good, len(paths)))
             return done
 
-        self.tab.job(work, lambda d: info(self, "Pulled", "\n".join(f"{p}: {n} APK file(s)" for p, n in d)))
+        def report(rows):
+            text = "\n".join(f"{p}: {good} of {n} APK file(s)" for p, good, n in rows)
+            (info if all(good == n for _p, good, n in rows) else warn)(self, "Pulled", text)
+
+        self.tab.job(work, report, dev=dev)
 
 
 class InstallPage(QWidget):
@@ -242,65 +255,74 @@ class InstallPage(QWidget):
         opts = dict(reinstall=self.r.isChecked(), downgrade=self.d.isChecked(), grant=self.g.isChecked(),
                     bypass_low_sdk=self.b.isChecked())
         opts.update(override or {})
-        if not confirm_device(self, self.tab.dev, "Install:\n" + "\n".join(p.name for p in paths)):
+        dev = self.tab.dev
+        if not confirm_device(self, dev, "Install:\n" + "\n".join(p.name for p in paths)):
             return
-        self.run_install(paths, opts)
+        self.run_install(dev, paths, opts)
 
-    def run_install(self, paths: list[Path], opts: dict, uninstall_first: str = "") -> None:
-        def work(_w):
-            ops = self.tab.app.ops()
-            if uninstall_first:
-                ops.uninstall(uninstall_first, keep_data=False)
+    def run_install(self, dev, paths: list[Path], opts: dict, uninstall_first: str = "") -> None:
+        def work(w):
+            ops = self.tab.app.ops(w)
             apks: list[str] = []
             obbs: list[Path] = []
             tmp = Path(tempfile.mkdtemp(prefix="deadboot-bundle-"))
             try:
-                for p in paths:
+                for i, p in enumerate(paths):
                     if p.suffix.lower() in (".apks", ".xapk"):
-                        a, o = unpack_bundle(p, tmp / p.stem)
+                        a, o = unpack_bundle(p, tmp / str(i))
                         apks += a
                         obbs += o
                     else:
                         apks.append(str(p))
+                if not apks:
+                    raise RuntimeError("There are no APKs in that bundle.")
+                if uninstall_first:             # only once the APKs are known to be there
+                    ops.uninstall(uninstall_first, keep_data=False)
                 r = ops.install(apks, **opts)
-                pkg_obb = []
-                if r.ok and obbs:
+                pushed = []
+                if r.ok:
                     for obb in obbs:
-                        parent = obb.parent.name
-                        ops.push(str(obb), f"/sdcard/Android/obb/{parent}/")
-                        pkg_obb.append(obb.name)
-                return r, pkg_obb
+                        # The full target path: adb creates missing folders for a file, not for "folder/".
+                        sent = ops.push(str(obb), f"/sdcard/Android/obb/{obb.parent.name}/{obb.name}")
+                        pushed.append((obb.name, sent.ok))
+                return r, pushed
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
 
-        self.tab.job(work, lambda res: self.after_install(res, paths, opts))
+        self.tab.job(work, lambda res: self.after_install(dev, res, paths, opts), dev=dev)
 
-    def after_install(self, res, paths: list[Path], opts: dict) -> None:
+    def after_install(self, dev, res, paths: list[Path], opts: dict) -> None:
         r, obbs = res
         if r.dry:
             info(self, "Dry run", "Dry-run mode: the install command was printed, not run.")
             return
         fail = parsers.decode_install_failure(r.text)
         if r.ok and not fail:
-            info(self, "Installed", "Installed." + (f"\nOBB data pushed: {', '.join(obbs)}" if obbs else ""))
+            lost = [name for name, sent in obbs if not sent]
+            if lost:
+                warn(self, "Installed", "The app is installed, but its OBB data could not be pushed: " +
+                     ", ".join(lost))
+            else:
+                info(self, "Installed", "Installed." + (
+                    f"\nOBB data pushed: {', '.join(name for name, _s in obbs)}" if obbs else ""))
             return
         if not fail:
             warn(self, "Install failed", r.text[-1500:])
             return
         if fail.suggestion == "bypass_low_sdk" and not opts.get("bypass_low_sdk"):
             if ask(self, "Old app", fail.sentence + "\n\nRetry with --bypass-low-target-sdk-block?"):
-                self.run_install(paths, {**opts, "bypass_low_sdk": True})
+                self.run_install(dev, paths, {**opts, "bypass_low_sdk": True})
             return
         if fail.suggestion == "downgrade" and not opts.get("downgrade"):
             if ask(self, "Older version", fail.sentence + "\n\nRetry with downgrade allowed?"):
-                self.run_install(paths, {**opts, "downgrade": True})
+                self.run_install(dev, paths, {**opts, "downgrade": True})
             return
         if fail.suggestion == "uninstall_reinstall":
             m = re.search(r"Existing package (\S+)", r.text)
             pkg = m.group(1) if m else ""
-            if pkg and typed_confirm(self, self.tab.dev, f"Uninstall {pkg} (and its data), then install",
+            if pkg and typed_confirm(self, dev, f"Uninstall {pkg} (and its data), then install",
                                      fail.sentence, ["The installed app's data is deleted."]):
-                self.run_install(paths, opts, uninstall_first=pkg)
+                self.run_install(dev, paths, opts, uninstall_first=pkg)
                 return
         warn(self, fail.code, fail.sentence)
 
@@ -341,7 +363,7 @@ class InstallPage(QWidget):
                 f = parsers.decode_install_failure(r.text)
                 warn(self, "Install failed", (f.sentence if f else r.text[-1500:]) + note)
 
-        self.tab.job(work, done)
+        self.tab.job(work, done, dev=dev)
 
 
 class DebloatPage(QWidget):
@@ -438,8 +460,8 @@ class DebloatPage(QWidget):
         common = self.common
         record = self.state().debloat_record() if self.tab.dev else {}
 
-        def work(_w):
-            ops = self.tab.app.ops()
+        def work(w):
+            ops = self.tab.app.ops(w)
             # -u includes packages already removed for user 0, so they can be restored from here.
             system = parsers.parse_package_names(ops.qshell("pm list packages -s -u"))
             third = parsers.parse_package_names(ops.qshell("pm list packages -3 -u"))
@@ -547,13 +569,16 @@ class DebloatPage(QWidget):
         elif not typed_confirm(self, dev, f"Remove {len(pkgs)} package(s) for user 0 (pm uninstall -k --user 0)",
                                listing, ["Reversible with Restore, but a wrong vendor service can break features."]):
             return
-        model = dev.model
+        record, model = DeviceState(dev.serial), dev.model
 
-        def work(_w):
-            ops = self.tab.app.ops()
-            return ops.debloat(pkgs, mode, self.tab.app.protected, self.state(), model)
+        def work(w):
+            ops = self.tab.app.ops(w)
+            return ops.debloat(pkgs, mode, self.tab.app.protected, record, model)
 
         def done(s):
+            if self.tab.app.runner.dry_run:
+                info(self, "Dry run", "Dry-run mode: the commands were printed in the log, not run.")
+                return
             msg = f"{len(s.done)} {mode}d."
             if s.refused:
                 msg += f"\nRefused (do-not-touch): {', '.join(s.refused)}"
@@ -565,21 +590,22 @@ class DebloatPage(QWidget):
             info(self, "Debloat", msg)
             self.load()
 
-        self.tab.job(work, done)
+        self.tab.job(work, done, dev=dev)
 
-    def _restore(self, pkgs: list[str]) -> None:
-        st = self.state()
+    def _restore(self, dev, pkgs: list[str]) -> None:
+        st = DeviceState(dev.serial)
         rec = st.debloat_record()
         states = {p: s for p, s, _t in self.data}
 
-        def work(_w):
-            ops = self.tab.app.ops()
+        def work(w):
+            ops = self.tab.app.ops(w)
             out, bad = [], []
             for p in pkgs:
                 mode = rec.get(p, {}).get("mode") or ("disable" if states.get(p) == "disabled" else "remove")
                 r = ops.restore_package(p, mode)
                 if r.ok and "Failure" not in r.text and "not installed" not in r.text.lower():
-                    st.forget_debloat(p)
+                    if not r.dry:
+                        st.forget_debloat(p)
                     out.append(p)
                 else:
                     bad.append(p)
@@ -587,6 +613,9 @@ class DebloatPage(QWidget):
 
         def done(res):
             ok, bad = res
+            if self.tab.app.runner.dry_run:
+                info(self, "Dry run", "Dry-run mode: the commands were printed in the log, not run.")
+                return
             self.marked -= set(ok)
             msg = f"Restored {len(ok)} package(s)."
             if bad:
@@ -595,20 +624,22 @@ class DebloatPage(QWidget):
             info(self, "Restored", msg)
             self.load()
 
-        self.tab.job(work, done)
+        self.tab.job(work, done, dev=dev)
 
     def restore_selected(self) -> None:
         pkgs = self.checked()
-        if pkgs and confirm_device(self, self.tab.dev, "Restore:\n" + "\n".join(pkgs)):
-            self._restore(pkgs)
+        dev = self.tab.dev
+        if pkgs and confirm_device(self, dev, "Restore:\n" + "\n".join(pkgs)):
+            self._restore(dev, pkgs)
 
     def restore_all(self) -> None:
         pkgs = list(self.state().debloat_record())
+        dev = self.tab.dev
         if not pkgs:
             info(self, "Restore", "Nothing recorded for this device.")
             return
-        if confirm_device(self, self.tab.dev, "Restore every recorded package:\n" + "\n".join(pkgs)):
-            self._restore(pkgs)
+        if confirm_device(self, dev, "Restore every recorded package:\n" + "\n".join(pkgs)):
+            self._restore(dev, pkgs)
 
     def reapply(self) -> None:
         rec = self.state().debloat_record()
@@ -616,7 +647,7 @@ class DebloatPage(QWidget):
         disables = [p for p, v in rec.items() if v["mode"] == "disable"]
         if removes:
             self.apply("remove", removes)
-        if disables:
+        if disables and self.tab.dev:           # the first dialog can outlast the phone's connection
             self.apply("disable", disables)
         if not rec:
             info(self, "Re-apply", "Nothing recorded for this device.")

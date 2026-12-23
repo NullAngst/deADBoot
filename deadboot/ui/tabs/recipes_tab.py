@@ -11,13 +11,14 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                              QPlainTextEdit, QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
-from ... import downloads, hostplatform, recipes
+from ... import hostplatform, recipes
 from ...devicestate import DeviceState
 from ...ops import DeviceOps
 from ..common import Tab, ask, info, open_path, pick_dir, pick_file, typed_confirm, warn
 
 BOOL_FIELDS = {"accept_unsigned", "disable_verity", "keep_data", "wipe", "reinstall", "downgrade", "grant",
                "bypass_low_sdk", "preserve", "install_with_options"}
+ON_BY_DEFAULT = {"reinstall"}
 CHOICES = {
     "to": list(recipes.REBOOT_TARGETS),
     "until": [""] + sorted(recipes.WAIT_STATES),
@@ -127,67 +128,69 @@ class PlanDialog(QDialog):
         self.resize(820, 620)
 
 
+class _Wait:
+    """One pause in a recipe. The first answer counts: a button, the window's X, Stop, or the phone arriving."""
+
+    def __init__(self, message: str, until: str | None):
+        self.message = message
+        self.until = until
+        self.done = threading.Event()
+        self.answer = False
+        self.box: QMessageBox | None = None
+
+    def finish(self, ok: bool) -> None:
+        if not self.done.is_set():
+            self.answer = ok
+            self.done.set()
+
+
 class WaitBridge(QWidget):
     """Lets the worker thread block on a GUI prompt. The prompt also closes itself when the device arrives."""
 
-    ask_sig = pyqtSignal(str, str)
-    close_sig = pyqtSignal()
+    ask_sig = pyqtSignal(object)
+    close_sig = pyqtSignal(object)
 
     def __init__(self, tab: "RecipesTab"):
         super().__init__()
         self.tab = tab
-        self.event = threading.Event()
-        self.answer = False
-        self.box: QMessageBox | None = None
         self.ask_sig.connect(self._show)
         self.close_sig.connect(self._close_box)
 
     def wait(self, message: str, until: str | None, ops: DeviceOps) -> bool:
-        self.event.clear()
-        self.answer = False
-        self.ask_sig.emit(message, until or "")
-        if until:
-            while not self.event.is_set():
-                if ops.cancel.is_set():
-                    self._close(False)
-                    return False
-                accept = recipes.wait_accepts(until)
-                if ops.state() in accept:
-                    self._close(True)
-                    return True
-                ops.cancel.wait(1.5)
-            return self.answer
-        self.event.wait()
-        return self.answer
+        req = _Wait(message, until)
+        accept = recipes.wait_accepts(until) if until else set()
+        self.ask_sig.emit(req)
+        while not req.done.is_set():
+            if ops.cancel.is_set():
+                req.finish(False)
+            elif accept and ops.state() in accept:
+                req.finish(True)
+            else:
+                req.done.wait(1.5 if accept else 0.3)
+        self.close_sig.emit(req)
+        return req.answer
 
-    def _show(self, message: str, until: str) -> None:
-        self.box = QMessageBox(self.tab)
-        self.box.setWindowTitle("Recipe waiting")
+    def _show(self, req: _Wait) -> None:
+        message, until = req.message, req.until
+        box = req.box = QMessageBox(self.tab)
+        box.setWindowTitle("Recipe waiting")
         if until:
             extra = "\n\n" + recipes.WAIT_HINTS.get(until, f"Continues by itself when the device is in {until} mode.")
         else:
             extra = "" if "Continue" in message else "\n\nClick Continue when you have done this."
-        self.box.setText(message + extra)
-        self.box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
-        self.box.addButton("Stop recipe", QMessageBox.ButtonRole.RejectRole)
-        self.box.setWindowModality(Qt.WindowModality.NonModal)
-        self.box.buttonClicked.connect(lambda b: self._answer(self.box.buttonRole(b) ==
-                                                              QMessageBox.ButtonRole.AcceptRole))
-        self.box.show()
+        box.setText(message + extra)
+        box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Stop recipe", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.buttonClicked.connect(lambda b: req.finish(box.buttonRole(b) == QMessageBox.ButtonRole.AcceptRole))
+        box.finished.connect(lambda _r: req.finish(False))      # the window's X sends no buttonClicked
+        box.show()
 
-    def _answer(self, ok: bool) -> None:
-        self.answer = ok
-        self.event.set()
-
-    def _close(self, ok: bool) -> None:
-        self.answer = ok
-        self.event.set()
-        self.close_sig.emit()
-
-    def _close_box(self) -> None:
-        if self.box is not None:
-            self.box.close()
-            self.box = None
+    def _close_box(self, req: _Wait) -> None:
+        if req.box is not None:
+            req.box.close()
+            req.box.deleteLater()
+            req.box = None
 
 
 class _Callbacks:
@@ -308,9 +311,10 @@ class StepEditor(QDialog):
         for key in sorted(req) + sorted(opt):
             val = step.get(key)
             if key in BOOL_FIELDS:
+                default = key in ON_BY_DEFAULT      # only a value that differs from the default is written down
                 w = QCheckBox()
-                w.setChecked(bool(val))
-                w.toggled.connect(lambda v, k=key, s=step: self.set_field(s, k, v or None))
+                w.setChecked(default if val is None else bool(val))
+                w.toggled.connect(lambda v, k=key, s=step, d=default: self.set_field(s, k, None if v == d else v))
             elif key in CHOICES:
                 w = QComboBox()
                 w.addItems(CHOICES[key])
@@ -344,7 +348,7 @@ class StepEditor(QDialog):
                            inputs=inputs, steps=self.steps)
         try:
             recipes.save(r)
-        except (recipes.RecipeError, TypeError) as exc:
+        except (recipes.RecipeError, TypeError, OSError) as exc:
             warn(self, "Not saved", str(exc))
             return
         self.recipe = r
@@ -360,7 +364,7 @@ class RecipesTab(Tab):
     def __init__(self, app, parent=None):
         super().__init__(app, parent)
         self.items: list[recipes.Recipe] = []
-        self.paused: dict | None = None      # {"recipe", "inputs", "index", "serial"}
+        self.paused: dict | None = None      # what execute() needs to go on from the failed step
         lay = QVBoxLayout(self)
         split = QSplitter()
         self.list = QListWidget()
@@ -498,6 +502,9 @@ class RecipesTab(Tab):
         dev = self.dev
         if not r or not dev:
             return
+        if not plan_only and dev.serial in self.app.busy:
+            warn(self, "Busy", f"{self.app.busy[dev.serial]} is still running on this phone.")
+            return
         if r.flashes and not self.app.settings.flashing_acknowledged:
             warn(self, "Flashing", "This recipe flashes. Open the Flashing & Root tab and acknowledge its warning "
                                    "first.")
@@ -538,21 +545,27 @@ class RecipesTab(Tab):
             dlg = PlanDialog(self, r, plan, check, dev)
             if not dlg.exec() or plan_only or check is None or not check.ok:
                 return
-            self.last_verified = set(check.verified)
             if not typed_confirm(self, dev, f"Run recipe '{r.name}' ({len(r.steps)} steps)",
                                  "One confirmation covers the whole plan you just read.",
                                  ["Steps marked WIPES erase the device."] if any(p.wipes for p in plan) else None):
                 return
-            self.execute(r, inputs, 0, serial, profile)
+            self.execute(r, inputs, 0, serial, profile, set(check.verified), dev.model)
 
-        self.job(work, done)
+        self.job(work, done, dev=dev)
 
-    def execute(self, r: recipes.Recipe, inputs: dict, start: int, serial: str, profile) -> None:
+    def execute(self, r: recipes.Recipe, inputs: dict, start: int, serial: str, profile, verified: set,
+                model: str) -> None:
+        """verified is the set of inputs whose signature or hash checked out for this very run. It decides
+        whether a relock is allowed, so it travels with the run, also through a pause."""
+        if self.handle is not None:
+            warn(self, "Busy", "A recipe is already running. Wait for it to finish, or stop it first.")
+            return
+        if not self.app.claim(self, serial, f"The recipe '{r.name}'"):
+            return
+        self.paused = None
         self.stop_btn.setEnabled(True)
         self.resume_btn.setEnabled(False)
         self.abandon_btn.setEnabled(False)
-        model = self.dev.model if self.dev else ""
-        verified = set(getattr(self, "last_verified", set()))
 
         def work(w):
             ops = self.app.attach_prompt(DeviceOps(self.app.runner, serial, cancel=w.cancel))
@@ -568,8 +581,8 @@ class RecipesTab(Tab):
                 self.app.runner.line.emit(f"# Recipe step {i + 1}/{len(r.steps)}: {step['action']}")
                 try:
                     ok, msg = recipes.run_step(ctx, i, step)
-                except (recipes.RecipeError, downloads.DownloadError, RuntimeError, OSError) as exc:
-                    ok, msg = False, str(exc)
+                except Exception as exc:  # noqa: BLE001 - any failure pauses the recipe so it can be resumed
+                    ok, msg = False, str(exc) or type(exc).__name__
                 if not ok:
                     return i, msg or "failed"
             return None, ""
@@ -578,19 +591,23 @@ class RecipesTab(Tab):
             idx, msg = res
             self.stop_btn.setEnabled(False)
             self.handle = None
+            self.app.release(serial)
             if idx is None:
-                self.paused = None
                 self.status.setText(f"Recipe '{r.name}' finished.")
                 info(self, "Recipe", f"'{r.name}' finished.")
                 return
-            self.paused = {"recipe": r, "inputs": inputs, "index": idx, "serial": serial, "profile": profile}
+            self.paused = {"recipe": r, "inputs": inputs, "index": idx, "serial": serial, "profile": profile,
+                           "verified": verified, "model": model}
             self.resume_btn.setEnabled(True)
             self.abandon_btn.setEnabled(True)
             self.status.setText(f"Stopped at step {idx + 1} ({r.steps[idx]['action']}): {msg}")
             warn(self, "Recipe stopped", f"Step {idx + 1} ({r.steps[idx]['action']}) failed:\n\n{msg}\n\nNothing "
                                          "after it ran. Fix the problem, then Resume, or Abandon.")
 
-        self.handle = self.job(work, done)
+        def failed(err: str) -> None:
+            done((start, err))
+
+        self.handle = self.job(work, done, failed=failed)
 
     def resume(self) -> None:
         p = self.paused
@@ -601,7 +618,7 @@ class RecipesTab(Tab):
             return
         if ask(self, "Resume", f"Resume '{p['recipe'].name}' at step {p['index'] + 1} "
                                f"({p['recipe'].steps[p['index']]['action']})?"):
-            self.execute(p["recipe"], p["inputs"], p["index"], p["serial"], p["profile"])
+            self.execute(p["recipe"], p["inputs"], p["index"], p["serial"], p["profile"], p["verified"], p["model"])
 
     def abandon(self) -> None:
         self.paused = None

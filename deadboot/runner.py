@@ -7,12 +7,19 @@ log, and supports a dry-run mode that prints instead of executing.
 Two ways to run:
   run_blocking(cmd)  for worker threads (QThread jobs) and tests
   start(cmd, ...)    asynchronous, for long-lived streams like logcat and scrcpy
+
+run_blocking uses subprocess and start uses QProcess, and that split matters. A Qt object destroyed on a worker
+thread waits for a lock inside Qt while holding Python's. If the window holds the Qt one and wants Python's at that
+moment, the whole program freezes for good. So no Qt objects on worker threads, signals excepted.
 """
 
 from __future__ import annotations
 
+import codecs
 import os
+import queue
 import shlex
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -33,6 +40,10 @@ FASTBOOT_TOOLS = {"fastboot", "script"}
 # Windows, and while a command runs on Linux), so a poll that slips in makes the job's next command fail.
 FASTBOOT_QUIET_S = 10.0
 BUSY = 75     # exit code of a background fastboot command that was skipped because fastboot was in use
+# How long to wait for the last output after a program ended. The adb server that a first adb command starts can
+# inherit its output pipe and keep it open for hours, so waiting for the end of the pipe is not an option.
+LAST_OUTPUT_S = 0.5
+KILL_WAIT_S = 3.0       # a program stuck in the USB driver may ignore being killed
 
 
 class ToolMissing(RuntimeError):
@@ -63,6 +74,7 @@ class Result:
     out: str = ""
     err: str = ""
     dry: bool = False
+    timed_out: bool = False
 
     @property
     def ok(self) -> bool:
@@ -115,8 +127,9 @@ class Runner(QObject):
             text += f" < {shlex.quote(cmd.stdin_file)}"
         return text
 
-    def environment(self, cmd: Command) -> QProcessEnvironment:
-        env = QProcessEnvironment.systemEnvironment()
+    def environment(self, cmd: Command) -> dict[str, str]:
+        """What the command's environment changes compared to deADBoot's own."""
+        env = {}
         # Make vendor scripts use the same adb/fastboot deADBoot resolved.
         tool_dirs = []
         for t in ("fastboot", "adb"):
@@ -126,12 +139,11 @@ class Runner(QObject):
                 if d not in tool_dirs:
                     tool_dirs.append(d)
         if tool_dirs:
-            env.insert("PATH", hostplatform.path_sep().join(tool_dirs + [env.value("PATH", "")]))
+            env["PATH"] = hostplatform.path_sep().join(tool_dirs + [os.environ.get("PATH", "")])
         if cmd.serial and cmd.tool in ("script", "fastboot", "adb"):
-            env.insert("ANDROID_SERIAL", cmd.serial)
-        env.insert("LC_ALL", "C")
-        for k, v in cmd.env.items():
-            env.insert(k, v)
+            env["ANDROID_SERIAL"] = cmd.serial
+        env["LC_ALL"] = "C"
+        env.update(cmd.env)
         return env
 
     # ------------------------------------------------------------ running
@@ -184,68 +196,90 @@ class Runner(QObject):
             self.line.emit(f"$ {shown}")
         self.command_started.emit(shown)
 
-        proc = QProcess()
-        proc.setProgram(argv[0])
-        proc.setArguments(argv[1:])
-        proc.setProcessEnvironment(self.environment(cmd))
-        if cmd.cwd:
-            proc.setWorkingDirectory(cmd.cwd)
-        if cmd.stdin_file:
-            proc.setStandardInputFile(cmd.stdin_file)
-        proc.start()
-        if not proc.waitForStarted(15000):
-            msg = f"could not start {argv[0]}: {proc.errorString()}"
+        try:
+            proc = self._popen(cmd, argv)
+        except (OSError, ValueError) as exc:
+            msg = f"could not start {argv[0]}: {exc}"
             self.line.emit(f"! {msg}")
             self._record(cmd, shown, "failed to start")
             return Result(126, "", msg)
-        if not cmd.stdin_file:
-            proc.closeWriteChannel()
+        chunks: queue.SimpleQueue = queue.SimpleQueue()
+        for key, pipe in (("out", proc.stdout), ("err", proc.stderr)):
+            threading.Thread(target=_read_pipe, args=(pipe, key, chunks), daemon=True).start()
 
         out_parts: list[str] = []
         err_parts: list[str] = []
         buffers = {"out": "", "err": ""}
-        elapsed = 0.0
+        # A read can end in the middle of a multi-byte character, so the decoders keep the leftover bytes for
+        # the next read. Decoding each read on its own garbled non-English file names.
+        decoders = {k: codecs.getincrementaldecoder("utf-8")(errors="replace") for k in buffers}
 
-        def drain(final: bool = False) -> None:
-            for key, data in (("out", proc.readAllStandardOutput()), ("err", proc.readAllStandardError())):
-                chunk = bytes(data).decode("utf-8", errors="replace")
-                if not chunk and not final:
-                    continue
-                (out_parts if key == "out" else err_parts).append(chunk)
-                buf = buffers[key] + chunk
-                pieces = buf.replace("\r", "\n").split("\n")
-                buffers[key] = "" if final else pieces.pop()
-                for piece in pieces:
-                    if piece.strip():
-                        if not quiet:
-                            self.line.emit(piece)
-                        if on_line:
-                            on_line(piece)
+        def feed(key: str, data: bytes, final: bool = False) -> None:
+            chunk = decoders[key].decode(data, final)
+            (out_parts if key == "out" else err_parts).append(chunk)
+            pieces = (buffers[key] + chunk).replace("\r", "\n").split("\n")
+            buffers[key] = "" if final else pieces.pop()
+            for piece in pieces:
+                if piece.strip():
+                    if not quiet:
+                        self.line.emit(piece)
+                    if on_line:
+                        on_line(piece)
 
-        while proc.state() != QProcess.ProcessState.NotRunning:
-            proc.waitForReadyRead(200)
-            drain()
-            elapsed += 0.2
-            if cancel is not None and cancel.is_set():
+        started = time.monotonic()
+        timed_out = killed = False
+        give_up: float | None = None        # set once the program ended or was killed
+        open_pipes = 2
+        while open_pipes or proc.poll() is None:
+            try:
+                if open_pipes:
+                    key, data = chunks.get(timeout=0.2)
+                    if data:
+                        feed(key, data)
+                    else:
+                        open_pipes -= 1
+                else:
+                    proc.wait(0.2)
+            except (queue.Empty, subprocess.TimeoutExpired):
+                pass
+            now = time.monotonic()
+            if give_up is not None:
+                if now > give_up and chunks.empty():
+                    break
+            elif proc.poll() is not None:
+                give_up = now + LAST_OUTPUT_S
+            elif cancel is not None and cancel.is_set():
+                killed = True
+            elif cmd.timeout_s and now - started > cmd.timeout_s:
+                killed = timed_out = True
+            if killed and give_up is None:
                 proc.kill()
-                proc.waitForFinished(3000)
-                break
-            if cmd.timeout_s and elapsed > cmd.timeout_s:
-                proc.kill()
-                proc.waitForFinished(3000)
-                err_parts.append("\n[timed out]")
-                break
-        proc.waitForFinished(1000)
-        drain(final=True)
-        if proc.exitStatus() == QProcess.ExitStatus.CrashExit:
+                give_up = now + KILL_WAIT_S
+        for key in buffers:
+            feed(key, b"", final=True)
+        if timed_out:
+            err_parts.append("\n[timed out]")
+        code = proc.poll()
+        # Ended by a signal is negative on Linux. Windows reports a crash as an NTSTATUS, 0xC0000005 for example.
+        if killed or code is None or code < 0 or code >= 0x80000000:
             code = -2 if not (cancel and cancel.is_set()) else -15
-        else:
-            code = proc.exitCode()
         self.command_finished.emit(shown, code)
         self._record(cmd, shown, f"exit {code}")
         if not quiet and code != 0:
             self.line.emit(f"! exit code {code}")
-        return Result(code, "".join(out_parts), "".join(err_parts))
+        return Result(code, "".join(out_parts), "".join(err_parts), timed_out=timed_out)
+
+    def _popen(self, cmd: Command, argv: list[str]) -> subprocess.Popen:
+        stdin = open(cmd.stdin_file, "rb") if cmd.stdin_file else None
+        try:
+            return subprocess.Popen(argv, stdin=stdin or subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, cwd=cmd.cwd or None,
+                                    env={**os.environ, **self.environment(cmd)},
+                                    # Without this, Windows flashes a console window for every command.
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        finally:
+            if stdin:
+                stdin.close()
 
     def start(self, cmd: Command, on_line: Callable[[str], None] | None = None,
               on_finished: Callable[[int], None] | None = None, quiet: bool = False) -> QProcess | None:
@@ -267,31 +301,52 @@ class Runner(QObject):
         proc = QProcess(self)
         proc.setProgram(argv[0])
         proc.setArguments(argv[1:])
-        proc.setProcessEnvironment(self.environment(cmd))
+        env = QProcessEnvironment.systemEnvironment()
+        for name, value in self.environment(cmd).items():
+            env.insert(name, value)
+        proc.setProcessEnvironment(env)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         buf = {"s": ""}
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+        def show(piece: str) -> None:
+            piece = piece.rstrip("\r")
+            if on_line:
+                on_line(piece)
+            elif not quiet:
+                self.line.emit(piece)
 
         def ready() -> None:
-            chunk = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-            text = buf["s"] + chunk
-            pieces = text.split("\n")
+            pieces = (buf["s"] + decoder.decode(bytes(proc.readAllStandardOutput()))).split("\n")
             buf["s"] = pieces.pop()
             for piece in pieces:
-                piece = piece.rstrip("\r")
-                if on_line:
-                    on_line(piece)
-                elif not quiet:
-                    self.line.emit(piece)
+                show(piece)
 
         def done(code: int, _status) -> None:
+            ready()
+            if buf["s"]:
+                show(buf["s"])          # a last line without a newline, often the error that explains the exit
+                buf["s"] = ""
             self._streams.discard(proc)
             self._record(cmd, shown, f"exit {code}")
             if on_finished:
                 on_finished(code)
             proc.deleteLater()
 
+        def error(err: QProcess.ProcessError) -> None:
+            # Qt emits finished for everything except a program that never started.
+            if err != QProcess.ProcessError.FailedToStart:
+                return
+            self._streams.discard(proc)
+            self.line.emit(f"! could not start {argv[0]}: {proc.errorString()}")
+            self._record(cmd, shown, "failed to start")
+            if on_finished:
+                on_finished(126)
+            proc.deleteLater()
+
         proc.readyReadStandardOutput.connect(ready)
         proc.finished.connect(done)
+        proc.errorOccurred.connect(error)
         self._streams.add(proc)
         proc.start()
         self._record(cmd, shown, "started")
@@ -301,6 +356,14 @@ class Runner(QObject):
         for proc in list(self._streams):
             proc.kill()
             proc.waitForFinished(2000)
+
+
+def _read_pipe(pipe, key: str, chunks: queue.SimpleQueue) -> None:
+    """Pass on what a program prints as it prints it. An empty chunk means the pipe is closed."""
+    with pipe:
+        while data := pipe.read1(65536):
+            chunks.put((key, data))
+    chunks.put((key, b""))
 
 
 def remote_quote(*parts: str) -> str:

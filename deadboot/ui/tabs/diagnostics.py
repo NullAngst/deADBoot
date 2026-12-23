@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineE
                              QTabWidget, QVBoxLayout, QWidget)
 
 from ... import parsers
-from ...runner import Command
+from ...runner import Command, remote_quote
 from ..common import Tab, info, warn
 
 LEVELS = ["V", "D", "I", "W", "E", "F"]
@@ -122,7 +122,7 @@ class DiagnosticsTab(Tab):
         def work(w):
             if not pkg:
                 return ""
-            return self.app.ops(w).qshell(f"pidof {pkg}").strip().split(" ")[0]
+            return self.app.ops(w).qshell(remote_quote("pidof", pkg)).strip().split(" ")[0]
 
         def go(pid: str) -> None:
             if pkg and not pid:
@@ -132,10 +132,18 @@ class DiagnosticsTab(Tab):
             if pid:
                 args.append(f"--pid={pid}")
             args += [f"{tag}:{level}", "*:S"] if tag else [f"*:{level}"]
-            self.proc = self.app.runner.start(Command("adb", args, serial), on_line=self.add_line,
-                                              on_finished=lambda _c: setattr(self, "proc", None))
+            if not self.dev or self.dev.serial != serial:
+                return
+            self.stop_logcat()                  # Start pressed twice
+            proc = None
+            proc = self.proc = self.app.runner.start(Command("adb", args, serial), on_line=self.add_line,
+                                                     on_finished=lambda _c: self.logcat_ended(proc))
 
         self.job(work, go)
+
+    def logcat_ended(self, proc) -> None:
+        if self.proc is proc:                   # not the one a new Start has already replaced
+            self.proc = None
 
     def add_line(self, line: str) -> None:
         if self.pause_btn.isChecked():

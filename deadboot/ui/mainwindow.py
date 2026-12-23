@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, 
 from .. import APP_NAME, __version__, hostplatform, parsers
 from ..runner import Command
 from . import themes
-from .common import info, warn, wrap_long_labels
+from .common import ask, info, warn, wrap_long_labels
 from .devicemodel import DeviceModel
 from .dialogs import SettingsDialog, UsbHelpDialog, WirelessDialog, fetch_platform_tools, fetch_scrcpy
 from .phoneprompt import PhonePrompt
@@ -435,10 +435,19 @@ class MainWindow(QMainWindow):
             self.tabs_by_name["Apps"].drop_files(paths)
             self.show_tab(self.tabs_by_name["Apps"])
         else:
-            self.tabs_by_name["Files"].drop_files(paths)
+            files = self.tabs_by_name["Files"]
+            if not files.dev or files.dev.state not in ("device", "recovery"):
+                warn(self, "Push", "Select a phone that is booted or in recovery first. Nothing was queued.")
+                return
+            files.drop_files(paths)
             info(self, "Push", "Dropped files are queued to push into the Files tab's current folder.")
 
     def closeEvent(self, e):
+        if self.app.busy and not ask(
+                self, "Still working", f"{', '.join(self.app.busy.values())} is still running. Closing deADBoot now "
+                                       "stops it partway, and a half-flashed phone may not boot.\n\nClose anyway?"):
+            e.ignore()
+            return
         self.app.devices.stop()
         self.app.runner.stop_all()
         self.app.jobs.stop_all()

@@ -107,3 +107,103 @@ def nometa_zip(make_zip):
 def fastboot_update_zip(make_zip):
     return make_zip("image-update.zip", {
         "android-info.txt": "require product=caiman|komodo\n", "boot.img": b"ANDROID!", "system.img": b"s"})
+
+
+# ---------------------------------------------------------------- the window, without a phone
+
+def close_window(win) -> None:
+    """Close a main window at the end of a test and deliver what its finished jobs still had to say.
+
+    Left in Qt's queue, that would reach objects Python has already thrown away and crash some later test. In the
+    program there is one window, and nothing is delivered after it closes."""
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication
+    win.close()                 # stops every job
+    QApplication.processEvents()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
+@pytest.fixture
+def window(monkeypatch):
+    """The real main window, offscreen, with two phones listed and every command answered by window.answer."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    from deadboot import debloat, profiles
+    from deadboot.actionlog import ActionLog
+    from deadboot.runner import Result, Runner
+    from deadboot.settings import Settings
+    from deadboot.ui import common
+    from deadboot.ui.common import App
+    from deadboot.ui.devicemodel import DeviceInfo
+    from deadboot.ui.jobs import Jobs
+    from deadboot.ui.mainwindow import MainWindow
+    from deadboot.ui.tabs import apps, backup, diagnostics, fdroid, files, flash, recipes_tab
+
+    qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    # An error in a signal handler ends the real program, so it fails the test.
+    errors: list[str] = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, exc, _tb: errors.append(f"{kind.__name__}: {exc}"))
+    said: list[str] = []
+    for mod in (common, apps, backup, diagnostics, fdroid, files, flash, recipes_tab):
+        for name in ("info", "warn"):
+            if hasattr(mod, name):
+                monkeypatch.setattr(mod, name, lambda _p, title, text: said.append(f"{title}: {text}"))
+
+    settings = Settings()
+    settings.flashing_acknowledged = True
+
+    class Tools(FakeTools):
+        def status(self, _name):
+            from types import SimpleNamespace
+            return SimpleNamespace(found=True, version=(35, 0, 2), path="", source="")
+
+        def refresh(self):
+            pass
+
+        def hint(self, name):
+            return name
+
+        def detect_versions(self, _runner):
+            return {}
+
+    runner = Runner(Tools(), ActionLog())
+    ctx = App(settings, Tools(), runner, Jobs(), profiles.load_all()[0], debloat.load_protected())
+    ran: list[tuple[str, str]] = []
+
+    def run(cmd, on_line=None, cancel=None, quiet=False, background=False):
+        line = " ".join([cmd.tool] + list(cmd.args))
+        if runner.dry_run and cmd.writes:
+            return Result(0, "", "", dry=True)
+        ran.append((cmd.serial, line))
+        return win.answer(cmd.serial, line) or Result(0, "", "")
+
+    monkeypatch.setattr(runner, "run_blocking", run)
+    win = MainWindow(ctx)
+    win.answer = lambda _serial, _line: None
+    win.ran, win.said, win.errors = ran, said, errors
+    win.phone_a = DeviceInfo("PHONE_A", "device", model="Phone A", battery=90)
+    win.phone_b = DeviceInfo("PHONE_B", "device", model="Phone B", battery=90)
+    ctx.devices.devices = {"PHONE_A": win.phone_a, "PHONE_B": win.phone_b}
+
+    def select(dev):
+        ctx.current = dev
+        for tab in win.tab_list:
+            tab.device_changed(dev)
+
+    def spin(until=None, seconds=5.0):
+        """Run the event loop until a condition holds, or for a moment when there is none."""
+        import time
+        end = time.time() + (seconds if until else 0.3)
+        while time.time() < end and not (until and until()):
+            qapp.processEvents()
+            time.sleep(0.005)
+        qapp.processEvents()
+        return bool(until and until())
+
+    win.select, win.spin = select, spin
+    select(win.phone_a)
+    yield win
+    ctx.busy.clear()
+    close_window(win)
+    assert not errors, errors

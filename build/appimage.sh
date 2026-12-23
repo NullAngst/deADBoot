@@ -83,11 +83,21 @@ mkdir -p -- "$appdir/opt/deadboot"
 cp -R -- "$root/deadboot" "$root/data" "$appdir/opt/deadboot/"
 find "$appdir/opt/deadboot" -name '__pycache__' -type d -prune -exec rm -rf -- {} +
 
-# 4. libxcb-cursor is needed by Qt's xcb plugin and is missing on some distros. Bundle the runner's copy.
-mkdir -p -- "$appdir/usr/lib"
-for lib in /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0*; do
-    [ -e "$lib" ] && cp -L -- "$lib" "$appdir/usr/lib/"
+# 4. libxcb-cursor is needed by Qt's xcb plugin and is missing on some distros. Bundle the runner's copy next to
+#    Qt's own libraries, where the plugin already looks. That way AppRun needs no LD_LIBRARY_PATH, which every
+#    program deADBoot starts would inherit: the system's bash, scrcpy and gpg then loaded the bundled older
+#    liblzma and libtinfo, and some of them refused to start.
+qtlib=$(find "$appdir/opt" -type d -path '*/PyQt6/Qt6/lib')
+[ -d "$qtlib" ] || die "could not find PyQt6's library folder"
+cursor=""
+for lib in /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0 /usr/lib64/libxcb-cursor.so.0 /usr/lib/libxcb-cursor.so.0; do
+    if [ -e "$lib" ]; then
+        cursor=$lib
+        break
+    fi
 done
+[ -n "$cursor" ] || die "libxcb-cursor.so.0 is missing: install libxcb-cursor0"
+cp -L -- "$cursor" "$qtlib/libxcb-cursor.so.0"
 
 # 5. AppRun, desktop entry and icon.
 rm -f -- "$appdir"/*.desktop "$appdir"/AppRun "$appdir"/.DirIcon "$appdir"/python*.png "$appdir"/python*.svg
@@ -97,7 +107,6 @@ cat >"$appdir/AppRun" <<EOF
 # The AppImage runtime sets APPDIR; fall back to the script folder when run from an extracted AppDir.
 here=\${APPDIR:-\$(cd -- "\$(dirname -- "\$0")" && pwd)}
 export PYTHONPATH="\$here/opt/deadboot"
-export LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:+\$LD_LIBRARY_PATH:}\$here/usr/lib"
 # The bundled Python's OpenSSL may not know where this distro keeps its CA bundle.
 if [ -z "\${SSL_CERT_FILE:-}" ]; then
     for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem \\
