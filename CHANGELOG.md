@@ -19,6 +19,7 @@
 * The root steps start over when another phone is selected, instead of using the first phone's build and slot
 * Images are written under a temporary name first, so a dropped cable or a full disk can't leave half an image to flash later
 * The magisk_root recipe step works on phones without A/B slots
+* The window no longer freezes for good at random while a command runs in the background. Commands ran through a Qt object that could lock up against the window when it was cleaned up
 * A second transfer in the Files tab no longer ends the program
 * The program no longer ends when a phone is off USB at the end of a sideload or flash. The flash wasn't recorded either
 * Closing the "Recipe waiting" window with the X stops the recipe. It used to wait for good, and Stop didn't reach it
