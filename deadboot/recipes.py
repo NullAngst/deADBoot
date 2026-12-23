@@ -454,13 +454,14 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
             _record(ctx).record_partial_flash(f"recovery image to {written} from a recipe")
         return _ok(r)
     if a == "sideload":
-        zip_path = Path(ctx.path(step["file"]))
+        path = ctx.path(step["file"])
+        zip_path = Path(path)
         addon = bool(step.get("accept_unsigned"))
         if addon and _record(ctx) is not None:
             _record(ctx).record_change(zip_path.name)
         elif not addon:
             _begin_rom(ctx, zip_path.name)
-        r = ops.sideload(str(zip_path), addon)
+        r = ops.sideload(path, addon)
         if r.ok and not addon and _record(ctx) is not None:
             _finish_rom(ctx, step["file"], packages.detect(zip_path).kind, zip_path.name)
         return _ok(r)
@@ -490,11 +491,12 @@ def run_step(ctx: Context, index: int, step: dict) -> tuple[bool, str]:
             _finish_rom(ctx, step["package"], packages.FACTORY, pkg_path.name)
         return _ok(r)
     if a == "fastboot_update":
-        pkg_path = Path(ctx.path(step["package"]))
-        _begin_rom(ctx, pkg_path.name)
-        r = ops.fastboot_update(str(pkg_path), bool(step.get("wipe")))
+        path = ctx.path(step["package"])
+        name = Path(path).name
+        _begin_rom(ctx, name)
+        r = ops.fastboot_update(path, bool(step.get("wipe")))
         if r.ok:
-            _finish_rom(ctx, step["package"], packages.FASTBOOT_UPDATE, pkg_path.name)
+            _finish_rom(ctx, step["package"], packages.FASTBOOT_UPDATE, name)
         return _ok(r)
     if a == "install_apk":
         opts = dict(reinstall=bool(step.get("reinstall", True)), downgrade=bool(step.get("downgrade")),
