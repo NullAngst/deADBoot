@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import re
-import shutil
-import tempfile
-import zipfile
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
@@ -16,18 +12,10 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialo
 from ... import debloat, downloads, hostplatform, parsers
 from ...devicestate import DeviceState
 from ...ops import SHIZUKU_PKG
-from ..common import Tab, ask, confirm_device, info, para, pick_dir, pick_files, typed_confirm, warn
+from ..common import Tab, confirm_device, info, para, pick_dir, pick_files, typed_confirm, warn
+from ..installflow import InstallFlow
 
 ADB_MODES = {"device"}
-
-
-def unpack_bundle(path: Path, tmp: Path) -> tuple[list[str], list[Path]]:
-    """.apks / .xapk bundles are zips of split APKs (xapk may carry OBB data). Returns (apks, obb files)."""
-    with zipfile.ZipFile(path) as zf:
-        zf.extractall(tmp)
-    apks = sorted(str(p) for p in tmp.rglob("*.apk"))
-    obbs = sorted(tmp.rglob("*.obb"))
-    return apks, obbs
 
 
 class InstalledPage(QWidget):
@@ -189,7 +177,7 @@ class InstallPage(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(para("adb install uses the shell install path: no 'install unknown apps' toggle, "
                            "Play Protect left on, and exempt from Google's developer verification as of this "
-                           "build. Pick one APK, several split APKs of one app, or an .apks / .xapk bundle."))
+                           "build. Pick APKs, all split APKs of an app, or .apks / .xapk bundles. Several apps at once is fine."))
         row = QHBoxLayout()
         self.add_btn = QPushButton("&Add APK or bundle...")
         self.clear_btn = QPushButton("C&lear")
@@ -237,7 +225,8 @@ class InstallPage(QWidget):
 
         self.add_btn.clicked.connect(self.add)
         self.clear_btn.clicked.connect(self.files.clear)
-        self.install_btn.clicked.connect(lambda: self.install())
+        self.install_btn.clicked.connect(self.install)
+        self.flow = InstallFlow(self, tab)
 
     def add(self) -> None:
         for p in pick_files(self, "APK files or bundles", "Android packages (*.apk *.apks *.xapk);;All files (*)"):
@@ -247,84 +236,19 @@ class InstallPage(QWidget):
         for p in paths:
             self.files.addItem(p)
 
-    def install(self, override: dict | None = None) -> None:
+    def install(self) -> None:
         paths = [Path(self.files.item(i).text()) for i in range(self.files.count())]
+        if self.flow.running:
+            return
         if not paths:
             info(self, "Install", "Add an APK first.")
             return
         opts = dict(reinstall=self.r.isChecked(), downgrade=self.d.isChecked(), grant=self.g.isChecked(),
                     bypass_low_sdk=self.b.isChecked())
-        opts.update(override or {})
         dev = self.tab.dev
         if not confirm_device(self, dev, "Install:\n" + "\n".join(p.name for p in paths)):
             return
-        self.run_install(dev, paths, opts)
-
-    def run_install(self, dev, paths: list[Path], opts: dict, uninstall_first: str = "") -> None:
-        def work(w):
-            ops = self.tab.app.ops(w)
-            apks: list[str] = []
-            obbs: list[Path] = []
-            tmp = Path(tempfile.mkdtemp(prefix="deadboot-bundle-"))
-            try:
-                for i, p in enumerate(paths):
-                    if p.suffix.lower() in (".apks", ".xapk"):
-                        a, o = unpack_bundle(p, tmp / str(i))
-                        apks += a
-                        obbs += o
-                    else:
-                        apks.append(str(p))
-                if not apks:
-                    raise RuntimeError("There are no APKs in that bundle.")
-                if uninstall_first:             # only once the APKs are known to be there
-                    ops.uninstall(uninstall_first, keep_data=False)
-                r = ops.install(apks, **opts)
-                pushed = []
-                if r.ok:
-                    for obb in obbs:
-                        # The full target path: adb creates missing folders for a file, not for "folder/".
-                        sent = ops.push(str(obb), f"/sdcard/Android/obb/{obb.parent.name}/{obb.name}")
-                        pushed.append((obb.name, sent.ok))
-                return r, pushed
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-
-        self.tab.job(work, lambda res: self.after_install(dev, res, paths, opts), dev=dev)
-
-    def after_install(self, dev, res, paths: list[Path], opts: dict) -> None:
-        r, obbs = res
-        if r.dry:
-            info(self, "Dry run", "Dry-run mode: the install command was printed, not run.")
-            return
-        fail = parsers.decode_install_failure(r.text)
-        if r.ok and not fail:
-            lost = [name for name, sent in obbs if not sent]
-            if lost:
-                warn(self, "Installed", "The app is installed, but its OBB data could not be pushed: " +
-                     ", ".join(lost))
-            else:
-                info(self, "Installed", "Installed." + (
-                    f"\nOBB data pushed: {', '.join(name for name, _s in obbs)}" if obbs else ""))
-            return
-        if not fail:
-            warn(self, "Install failed", r.text[-1500:])
-            return
-        if fail.suggestion == "bypass_low_sdk" and not opts.get("bypass_low_sdk"):
-            if ask(self, "Old app", fail.sentence + "\n\nRetry with --bypass-low-target-sdk-block?"):
-                self.run_install(dev, paths, {**opts, "bypass_low_sdk": True})
-            return
-        if fail.suggestion == "downgrade" and not opts.get("downgrade"):
-            if ask(self, "Older version", fail.sentence + "\n\nRetry with downgrade allowed?"):
-                self.run_install(dev, paths, {**opts, "downgrade": True})
-            return
-        if fail.suggestion == "uninstall_reinstall":
-            m = re.search(r"Existing package (\S+)", r.text)
-            pkg = m.group(1) if m else ""
-            if pkg and typed_confirm(self, dev, f"Uninstall {pkg} (and its data), then install",
-                                     fail.sentence, ["The installed app's data is deleted."]):
-                self.run_install(dev, paths, opts, uninstall_first=pkg)
-                return
-        warn(self, fail.code, fail.sentence)
+        self.flow.install(dev, paths, opts)
 
     def quick_install(self, key: str) -> None:
         dev = self.tab.dev

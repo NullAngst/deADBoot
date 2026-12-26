@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import debloat as debloat_mod
-from . import hostplatform, packages, parsers
+from . import apkinfo, hostplatform, packages, parsers
 from .runner import Command, Result, remote_quote
 
 ADB_MODES = {"device", "recovery", "sideload", "rescue"}
@@ -662,6 +662,11 @@ class DeviceOps:
     def abi(self) -> str:
         return self.prop("ro.product.cpu.abi") if not self.planning else ""
 
+    def abi_list(self) -> list[str]:
+        """Every kind of native code this device runs, best first. Empty when it didn't say."""
+        listed = self.prop("ro.product.cpu.abilist") if not self.planning else ""
+        return [a.strip() for a in (listed or self.abi()).split(",") if a.strip()]
+
     def has_play(self) -> bool:
         return self.package_installed(PLAY_PKG)
 
@@ -685,10 +690,14 @@ class DeviceOps:
                 return False
         return False
 
-    def launch_app(self, package: str) -> Result:
-        """Open an app's main screen on the phone."""
-        return self.shell(remote_quote("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"),
-                          writes=True, timeout=30)
+    def launch_app(self, package: str, tv: bool = False) -> Result:
+        """Open an app's main screen. On a TV its TV screen comes first, with the phone one as the fallback."""
+        r = Result(1)
+        for category in ([apkinfo.TV_LAUNCHER] if tv else []) + [apkinfo.PHONE_LAUNCHER]:
+            r = self.shell(remote_quote("monkey", "-p", package, "-c", category, "1"), writes=True, timeout=30)
+            if r.dry or (r.ok and "No activities found" not in r.text):
+                break
+        return r
 
     def root_available(self) -> bool:
         if self.planning:

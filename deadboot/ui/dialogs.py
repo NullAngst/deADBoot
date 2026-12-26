@@ -280,7 +280,8 @@ class WirelessDialog(QDialog):
         lay = QVBoxLayout(self)
         intro = QLabel("Android 11+: Developer options, Wireless debugging, Pair device with pairing code. Enter the "
                        "IP:port and code it shows, then connect to the IP:port on the main Wireless debugging "
-                       "screen (it differs from the pairing port). Use a Wi-Fi network you trust.")
+                       "screen (it differs from the pairing port). Use a Wi-Fi network you trust. For an ONN, Google TV "
+                       "or Fire TV, the Android TV tab does this step by step.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         form = QFormLayout()

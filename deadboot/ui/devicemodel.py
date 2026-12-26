@@ -44,6 +44,7 @@ class DeviceInfo:
     lock: str = "unknown"
     slot: str = ""
     root: bool = False
+    tv: bool | None = None          # Android TV, Google TV or Fire TV. None: not asked yet
     props: dict = field(default_factory=dict)
     fastboot_vars: dict = field(default_factory=dict)
 
@@ -54,7 +55,8 @@ class DeviceInfo:
 
     @property
     def is_tcp(self) -> bool:
-        return ":" in self.serial
+        """Connected over the network: by address, or by adb itself to something paired that announced itself."""
+        return ":" in self.serial or "._adb" in self.serial
 
     @property
     def adb_ready(self) -> bool:
@@ -219,6 +221,10 @@ class DeviceModel(QObject):
                     r = runner.run_blocking(Command("adb", ["shell", remote_quote("sh", "-c", "command -v su")],
                                                     serial, timeout_s=10), quiet=True)
                     info["su"] = bool(r.out.strip())
+                    r = runner.run_blocking(Command("adb", ["shell", "pm list features"], serial, timeout_s=15),
+                                            quiet=True)
+                    if r.ok and r.out.strip():
+                        info["tv"] = parsers.is_tv(r.out)
             else:
                 r = runner.run_blocking(Command("fastboot", ["getvar", "all"], serial, timeout_s=30), quiet=True,
                                         background=True)
@@ -259,6 +265,8 @@ class DeviceModel(QObject):
                 d.storage_free_kb = info["free"]
             if "su" in info:
                 d.root = info["su"]
+            if "tv" in info:
+                d.tv = info["tv"]
             v = info.get("vars")
             if v:
                 d.fastboot_vars = v

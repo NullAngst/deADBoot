@@ -206,7 +206,9 @@ INSTALL_FAILURES: dict[str, tuple[str, str | None]] = {
         "The device blocked the install. Check the phone for a prompt, or 'Install via USB' in developer "
         "options (some vendors require it).", None),
     "INSTALL_FAILED_VERIFICATION_FAILURE": (
-        "Package verification rejected the app. Check the phone for a Play Protect prompt.", None),
+        "Package verification rejected the app. Check the device's screen for a Play Protect prompt. If it has no "
+        "Install anyway button, turn off Scan apps with Play Protect in the Play Store's settings on the device, "
+        "install, then turn it back on.", None),
     "INSTALL_FAILED_ABORTED": ("The install was cancelled, usually from a prompt on the phone.", None),
     "INSTALL_FAILED_SESSION_INVALID": ("The install session broke partway. Retry.", None),
     "INSTALL_FAILED_INTERNAL_ERROR": ("The package manager hit an internal error. Reboot the phone and retry.",
@@ -381,14 +383,30 @@ class MdnsService:
     kind: str
     address: str
 
+    @property
+    def serial(self) -> str:
+        """How adb devices lists this service once adb connected to it by itself."""
+        return f"{self.name}.{self.kind}"
+
 
 def parse_mdns_services(text: str) -> list[MdnsService]:
     out = []
     for line in (text or "").splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[1].startswith("_adb"):
-            out.append(MdnsService(parts[0], parts[1], parts[2]))
+            out.append(MdnsService(parts[0], parts[1].rstrip("."), parts[2]))
     return out
+
+
+# ---------------------------------------------------------------- TVs
+
+TV_FEATURES = {"android.software.leanback", "android.software.leanback_only", "android.hardware.type.television",
+               "amazon.hardware.fire_tv"}
+
+
+def is_tv(features: str) -> bool:
+    """From `pm list features`: Android TV, Google TV or Fire TV."""
+    return any(line.strip().removeprefix("feature:") in TV_FEATURES for line in (features or "").splitlines())
 
 
 # ---------------------------------------------------------------- build ids
