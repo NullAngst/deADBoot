@@ -22,6 +22,7 @@ from .tabs.fdroid import FdroidTab
 from .tabs.files import FilesTab, human
 from .tabs.flash import FlashTab
 from .tabs.recipes_tab import RecipesTab
+from .tabs.tv import TvTab
 
 GUIDANCE = {
     "unauthorized": "Look at the phone's screen: it is asking to allow USB debugging from this computer. Tap "
@@ -36,6 +37,15 @@ GUIDANCE = {
     "bootloader": "The phone is in the bootloader (fastboot). Only the Flashing tab and getvar work here.",
     "fastbootd": "The phone is in fastbootd, the userspace fastboot for dynamic partitions.",
     "download": "Samsung download mode. Only heimdall in the Flashing tab works here.",
+}
+
+# A TV has no cable to replug.
+NETWORK_GUIDANCE = {
+    "unauthorized": "Look at the device's screen: it is asking to allow USB debugging from this computer. Tick Always "
+                    "allow and pick Allow. On a TV, use the remote. If no question shows, connect again from the "
+                    "Android TV tab.",
+    "offline": "It was connected over the network and stopped answering. It may be asleep, restarted, or on a new "
+               "address. Wake it and connect again.",
 }
 
 DEAD_SCREEN = (
@@ -103,6 +113,7 @@ class MainWindow(QMainWindow):
         self.app = app_ctx
         app_ctx.window = self
         self.last_battery: dict[str, int] = {}
+        self._wanted = ""           # select this device as soon as adb lists it
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1360, 880)
         self.setAcceptDrops(True)
@@ -168,7 +179,7 @@ class MainWindow(QMainWindow):
         # ------------------------------------------------ tabs
         self.tabs = QTabWidget()
         self.tab_list = [FilesTab(self.app), AppsTab(self.app), FdroidTab(self.app), BackupTab(self.app),
-                         FlashTab(self.app), RecipesTab(self.app), DiagnosticsTab(self.app)]
+                         FlashTab(self.app), RecipesTab(self.app), DiagnosticsTab(self.app), TvTab(self.app)]
         self.tabs_by_name = {}
         for i, t in enumerate(self.tab_list):
             label = t.title.replace("&", "&&") + ("  (danger)" if isinstance(t, FlashTab) else "")
@@ -253,8 +264,10 @@ class MainWindow(QMainWindow):
             it = QListWidgetItem(d.label + f"\n{d.serial}")
             it.setData(Qt.ItemDataRole.UserRole, d.serial)
             self.dev_list.addItem(it)
-            if d.serial == cur:
+            if d.serial == cur and select is None:
                 select = it
+            if d.serial == self._wanted:
+                select, self._wanted = it, ""
         self.dev_list.blockSignals(False)
         if select is None and self.dev_list.count():
             select = self.dev_list.item(0)
@@ -263,6 +276,14 @@ class MainWindow(QMainWindow):
             self.select_device(select, None)
         else:
             self.select_device(None, None)
+
+    def select_serial(self, serial: str) -> None:
+        """Select a device that was just connected, now or when the next poll lists it."""
+        self._wanted = serial
+        if serial in self.app.devices.devices:
+            self.devices_changed(list(self.app.devices.devices.values()))
+        else:
+            self.app.devices.poll()
 
     def device_updated(self, d) -> None:
         if d.battery is not None:
@@ -292,14 +313,17 @@ class MainWindow(QMainWindow):
 
     def render_info(self, d) -> None:
         if d is None:
-            self.dev_info.setText("No device. Plug one in with USB debugging on, or use Wireless debugging.")
+            self.dev_info.setText("No device. Plug one in with USB debugging on, or use Wireless debugging. For a TV, "
+                                  "use the Android TV tab.")
             self.guidance.setText("")
             self.fix_btn.setVisible(False)
             return
         rows = [f"<b>{d.confirm_name}</b>", f"Codename: {d.codename or '?'}",
                 f"Android: {d.android or '?'}" + (f" (SDK {d.sdk})" if d.sdk else ""), f"Serial: {d.serial}",
                 f"Mode: {d.state}"]
-        if d.battery is not None:
+        if d.tv:
+            rows.append("Type: TV")
+        elif d.battery is not None:
             rows.append(f"Battery: {d.battery}%")
         if d.storage_free_kb is not None:
             rows.append(f"Free storage: {human(d.storage_free_kb * 1024)}")
@@ -308,7 +332,7 @@ class MainWindow(QMainWindow):
             rows.append(f"Slot: {d.slot}")
         rows.append(f"Root: {'detected' if d.root else 'no'}")
         self.dev_info.setText("<br>".join(rows))
-        self.guidance.setText(GUIDANCE.get(d.state, ""))
+        self.guidance.setText((d.is_tcp and NETWORK_GUIDANCE.get(d.state)) or GUIDANCE.get(d.state, ""))
         self.fix_btn.setVisible(d.state in ("no-permissions", "offline"))
         self.fix_btn.setText("USB &help..." if d.state == "no-permissions" else "Restart a&db")
 
@@ -457,7 +481,7 @@ class MainWindow(QMainWindow):
 HELP_TEXT = """deADBoot wraps adb, fastboot, heimdall and scrcpy. Every command it runs is shown in the log pane and
 written to the action log in your data folder.
 
-Keyboard: Ctrl+1 to Ctrl+7 switch tabs. Alt plus the underlined letter presses a button.
+Keyboard: Ctrl+1 to Ctrl+8 switch tabs. Alt plus the underlined letter presses a button.
 
 Dry run: tick "Show me the commands" in the Flashing tab. Commands that change a device are printed, not run.
 Read-only commands still run, so the device state stays accurate.

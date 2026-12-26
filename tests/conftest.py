@@ -133,19 +133,19 @@ def window(monkeypatch):
     from deadboot.actionlog import ActionLog
     from deadboot.runner import Result, Runner
     from deadboot.settings import Settings
-    from deadboot.ui import common
+    from deadboot.ui import common, installflow
     from deadboot.ui.common import App
     from deadboot.ui.devicemodel import DeviceInfo
     from deadboot.ui.jobs import Jobs
     from deadboot.ui.mainwindow import MainWindow
-    from deadboot.ui.tabs import apps, backup, diagnostics, fdroid, files, flash, recipes_tab
+    from deadboot.ui.tabs import apps, backup, diagnostics, fdroid, files, flash, recipes_tab, tv
 
     qapp = QApplication.instance() or QApplication(sys.argv[:1])
     # An error in a signal handler ends the real program, so it fails the test.
     errors: list[str] = []
     monkeypatch.setattr(sys, "excepthook", lambda kind, exc, _tb: errors.append(f"{kind.__name__}: {exc}"))
     said: list[str] = []
-    for mod in (common, apps, backup, diagnostics, fdroid, files, flash, recipes_tab):
+    for mod in (common, apps, backup, diagnostics, fdroid, files, flash, recipes_tab, installflow, tv):
         for name in ("info", "warn"):
             if hasattr(mod, name):
                 monkeypatch.setattr(mod, name, lambda _p, title, text: said.append(f"{title}: {text}"))

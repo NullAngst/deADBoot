@@ -23,6 +23,7 @@ class Settings:
     log_retention_days: int = 30
     poll_seconds: int = 2
     flashing_acknowledged: bool = False
+    tv_address: str = ""        # the TV last connected to, so its IP is typed once
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":

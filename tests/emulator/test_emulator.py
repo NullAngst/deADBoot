@@ -176,15 +176,26 @@ def test_debloat_remove_and_restore_system_app(ops, tmp_path):
 def test_logcat_capture(runner, qapp):
     r = runner.run_blocking(Command("adb", ["logcat", "-d", "-t", "50"], SERIAL), quiet=True)
     assert r.ok and r.out.strip()
-    lines = []
-    proc = runner.start(Command("adb", ["logcat", "-v", "threadtime", "*:V"], SERIAL), on_line=lines.append)
+    lines, ended = [], []
+
+    def follow():
+        ended.clear()
+        return runner.start(Command("adb", ["logcat", "-v", "threadtime", "*:V"], SERIAL), on_line=lines.append,
+                            on_finished=ended.append)
+
+    proc = follow()
     runner.run_blocking(Command("adb", ["shell", "log -t deadboot-test hello-from-ci"], SERIAL), quiet=True)
     end = time.time() + 15
     while time.time() < end and not any("hello-from-ci" in ln for ln in lines):
         qapp.processEvents()
+        if ended:
+            # Android drops a reader that can't keep up. The runner has deleted that process object by now, and
+            # touching it failed the v1.7.0 release run. A new one starts at the beginning of the buffer.
+            proc = follow()
         time.sleep(0.05)
-    proc.kill()
-    proc.waitForFinished(3000)
+    if not ended:
+        proc.kill()
+        proc.waitForFinished(3000)
     assert any("hello-from-ci" in ln for ln in lines)
 
 

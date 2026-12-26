@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Prints the newest numbered Android API level that has a google_apis x86_64 system image,
-# so the emulator job tests against the current Android without a pinned version.
+# Prints the newest numbered Android API level that has a system image of the given kind,
+# so the emulator jobs test against the current Android without a pinned version.
 # Writes api=NN to $GITHUB_OUTPUT when that is set.
+#
+# Usage: bash build/latest-api.sh [TARGET ARCH]     (google_apis x86_64 when left out)
 set -euo pipefail
+target=${1:-google_apis}
+arch=${2:-x86_64}
 
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 [ -n "$sdk" ] || { printf '%s\n' "ANDROID_HOME is not set" >&2; exit 1; }
@@ -18,7 +22,7 @@ done
 best=0
 while IFS= read -r line; do
     case "$line" in
-        *"system-images;android-"*";google_apis;x86_64"*)
+        *"system-images;android-"*";$target;$arch "*)
             level=${line#*system-images;android-}
             level=${level%%;*}
             case "$level" in
@@ -29,8 +33,8 @@ while IFS= read -r line; do
     esac
 done < <(LC_ALL=C "$sdkmanager" --list 2>/dev/null)
 
-[ "$best" -gt 0 ] || { printf '%s\n' "no google_apis x86_64 image listed" >&2; exit 1; }
-printf 'Newest google_apis x86_64 image: API %s\n' "$best"
+[ "$best" -gt 0 ] || { printf '%s\n' "no $target $arch image listed" >&2; exit 1; }
+printf 'Newest %s %s image: API %s\n' "$target" "$arch" "$best"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf 'api=%s\n' "$best" >>"$GITHUB_OUTPUT"
 fi

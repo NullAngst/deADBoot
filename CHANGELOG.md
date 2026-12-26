@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026.12.26 - v1.8.0 - Android TV
+
+* New Android TV tab (Ctrl+8) that pushes and installs APKs on an ONN box, a Chromecast, another Android TV or a Fire TV over the network. It has the steps to get each kind ready, connects by IP address or pairing code, waits for you to press Allow on the TV, and opens the app there afterwards
+* It checks that an APK fits the device's CPU before sending it. Most streaming boxes run 32-bit apps only, and Android only says no after the whole file went over Wi-Fi
+* It tells you when an app has no TV launcher entry, since the TV's home screen won't list it
+* An install that takes longer than 45 seconds tells you to look at the device's screen. Play Protect can hold one up there without adb saying anything
+* You can install several apps at once, in the Apps tab too. They used to go to adb as parts of one app, and Android refused them
+* TVs are marked as TVs in the device panel. Devices on the network get advice that fits when they go offline, instead of being told to replug a cable
+* README has a section on getting an ONN, Google TV, Android TV or Fire TV ready
+* CI installs and opens apps on an Android TV emulator. That job doesn't hold back a release
+* Fixed the test that kept v1.7.0 from getting its files. It failed when Android ended the test's log stream early. Nothing in the app was wrong
+
 ## 2026.12.23 - v1.7.0 - Safety and bug fixes
 
 * A command now goes to the phone you confirmed. With two phones plugged in, if the first one dropped off USB while the confirmation was open, the list moved on to the other one and the command went there. Flashes are refused in that case. Everything else is sent to the confirmed phone's serial
