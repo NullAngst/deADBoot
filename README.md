@@ -1,6 +1,6 @@
 # deADBoot
 
-deADBoot is a desktop app for Linux and Windows that drives `adb`, `fastboot`, `heimdall` and `scrcpy` for you, so you can rescue data off old or dying Android phones, move files without MTP, install and keep F-Droid apps updated the privileged way, mirror a phone with a dead screen, and unlock, flash and root devices that allow it.
+deADBoot is a desktop app for Linux and Windows that drives `adb`, `fastboot`, `heimdall` and `scrcpy` for you, so you can rescue data off old or dying Android phones, move files without MTP, install and keep F-Droid apps updated the privileged way, mirror a phone with a dead screen, push apps onto an Android TV box, and unlock, flash and root devices that allow it.
 
 It's for people who own the phone in front of them and are tired of typing half-remembered commands. Every command deADBoot runs is shown in the log pane, so you always know what it did.
 
@@ -14,6 +14,7 @@ It's for people who own the phone in front of them and are tired of typing half-
 - **NEVER RELOCK THE BOOTLOADER UNLESS THE INSTALLED ROM SUPPORTS IT.** Relocking on a ROM that isn't signed for your device's verified boot, or on a rooted image, hard-bricks many devices. deADBoot only offers relock when it did the last flash itself, that flash finished, it was stock or a ROM whose profile supports relocking (GrapheneOS does), and nothing changed since: no Magisk image, no add-on zip, no single partition, no slot switch. A flash that stops halfway counts as not relockable. Dry runs count for nothing.
 - **Samsung is the hard case.** Heimdall is barely maintained and fails on newer Samsung bootloaders more often than it works. US Snapdragon models generally can't be unlocked at all. Unlocking trips Knox permanently: Samsung Pay, Secure Folder and some banking apps stop working for good, even after relocking.
 - **Dead screen, never authorized.** adb needs you to tap Allow on the phone once. If the screen is dead and you never did, scrcpy can't help, because scrcpy needs adb too. Help, Dead screen lists the workarounds that sometimes work.
+- **Newer Fire TV sticks can't run Android apps.** The Fire TV Stick 4K Select and the 2026 Fire TV Stick HD run Vega OS, which isn't Android. No tool can put an APK on them. Older Fire TVs, ONN boxes and anything else with Google TV or Android TV are fine.
 - **Out of scope.** EDL, MediaTek BROM and other vendor rescue modes. Xiaomi's Mi Unlock waiting period. Carrier-locked bootloaders.
 
 ## Prerequisites
@@ -65,15 +66,17 @@ It's one file, no installer. It unpacks itself to a temp folder each launch, so 
 2. Settings, System, Developer options, turn on USB debugging.
 3. Plug it in and tap Allow on the prompt (tick Always allow from this computer).
 
+For a TV box it goes over the network instead. See [Installing apps on an Android TV box](#installing-apps-on-an-android-tv-box).
+
 ## Usage by tab
 
-`Ctrl+1` to `Ctrl+7` switch tabs. Alt plus the underlined letter presses a button. Destructive actions ask you to type the device's model name, and every confirmation names the device and serial so two plugged-in phones are never ambiguous. The command goes to the phone you confirmed, even if the list has moved on to another one by then. One flash or recipe runs per phone at a time, and closing the window in the middle of one asks first.
+`Ctrl+1` to `Ctrl+8` switch tabs. Alt plus the underlined letter presses a button. Destructive actions ask you to type the device's model name, and every confirmation names the device and serial so two plugged-in phones are never ambiguous. The command goes to the phone you confirmed, even if the list has moved on to another one by then. One flash or recipe runs per phone at a time, and closing the window in the middle of one asks first.
 
 The **device panel** on the left lists everything adb and fastboot see, with mode, battery, storage, lock state, slot and root. Unauthorized, no-permissions and offline get a plain explanation and a fix button. **Wireless debugging** in the top bar pairs (Android 11+), discovers phones over mDNS, or switches older phones to `adb tcpip 5555` over the cable first. **Mirror screen** runs scrcpy with resolution, bitrate, recording, stay-awake, screen-off and audio options.
 
 **1 Files.** Browse the phone, pull or push with a queue, drop files on the window to push them. Rescue pulls grab all of `/sdcard` or just DCIM and Pictures. `adb pull` can't resume a half-copied file, so the queue works per file: finished files stay finished, the interrupted one restarts, and anything already on disk at the same size is skipped on retry. Each entry belongs to the phone it was queued for. Preserve timestamps keeps photo dates. On Windows, names Windows refuses are rewritten and listed in `renamed-files.txt`.
 
-**2 Apps.** Installed apps (filter, uninstall with or without data, enable, disable, pull every split APK). Install takes APKs, split sets and `.apks`/`.xapk` bundles, with reinstall, downgrade, grant-all and the Android 14+ low-target-SDK bypass. Failures come back as a plain sentence, and deADBoot offers the fix when there is one (the bypass for old apps, downgrade, or uninstall-then-install on a signature mismatch). Quick installs fetch the current Shizuku, Droid-ify, Obtainium, Install With Options or Magisk. **Debloat** disables or removes bloat for user 0, both reversible without a factory reset. The do-not-touch list (`data/debloat-protected.txt`, plus your launcher and keyboard at runtime) can't be ticked. Press Load packages, then **Mark common bloat** to tick everything on the common bloat list (`data/debloat-common.txt`: Facebook, Amazon, TikTok, Netflix, carrier extras from Verizon, AT&T and T-Mobile, silent app installers like Digital Turbine and ironSource Aura, a few Samsung and Xiaomi extras). It only ticks. Ticked rows sort to the top with their group in the Note column, so you scroll through, untick what you use, tick anything else, then press Disable ticked or Remove ticked yourself. Ticks survive the vendor filter and search. Every change is recorded per device, so Restore, Re-apply after an OTA and Export to a list file all work.
+**2 Apps.** Installed apps (filter, uninstall with or without data, enable, disable, pull every split APK). Install takes APKs, split sets and `.apks`/`.xapk` bundles, several apps at once if you like, with reinstall, downgrade, grant-all and the Android 14+ low-target-SDK bypass. Failures come back as a plain sentence, and deADBoot offers the fix when there is one (the bypass for old apps, downgrade, or uninstall-then-install on a signature mismatch). Quick installs fetch the current Shizuku, Droid-ify, Obtainium, Install With Options or Magisk. **Debloat** disables or removes bloat for user 0, both reversible without a factory reset. The do-not-touch list (`data/debloat-protected.txt`, plus your launcher and keyboard at runtime) can't be ticked. Press Load packages, then **Mark common bloat** to tick everything on the common bloat list (`data/debloat-common.txt`: Facebook, Amazon, TikTok, Netflix, carrier extras from Verizon, AT&T and T-Mobile, silent app installers like Digital Turbine and ironSource Aura, a few Samsung and Xiaomi extras). It only ticks. Ticked rows sort to the top with their group in the Note column, so you scroll through, untick what you use, tick anything else, then press Disable ticked or Remove ticked yourself. Ticks survive the vendor filter and search. Every change is recorded per device, so Restore, Re-apply after an OTA and Export to a list file all work.
 
 **3 F-Droid Setup.** Sets up Shizuku and an app store client so the phone installs and updates apps by itself. The tab walks through it in order; the full steps are in [Setting up Shizuku and an F-Droid client](#setting-up-shizuku-and-an-f-droid-client) below.
 
@@ -84,6 +87,55 @@ The **device panel** on the left lists everything adb and fastboot see, with mod
 **6 Recipes.** Saved step lists. Covered below.
 
 **7 Diagnostics.** Live logcat with level, tag and package filters, pause and save. Searchable getprop. `fastboot getvar all`. Battery and storage. A bug report bundle.
+
+**8 Android TV.** Gets an ONN, Google TV, Android TV or Fire TV box ready, connects to it over the network, and pushes and installs APKs on it. Covered next.
+
+## Installing apps on an Android TV box
+
+This puts an APK on an ONN box, a Chromecast with Google TV, another Android TV or a Fire TV from your computer. No cable, no file manager on the TV, no "unknown sources" toggle.
+
+Prerequisites: the TV and your computer on the same network (guest Wi-Fi usually keeps devices apart), the TV's remote, and the right APK. Most streaming boxes run 32-bit apps only, the ONN 4K, 4K Pro and stick included, even when the chip is 64-bit. So get the `armeabi-v7a` or universal APK, not `arm64-v8a`. deADBoot checks before it sends anything.
+
+### Get the TV ready, once
+
+**ONN, Chromecast and other Google TV:**
+
+1. On the TV, open Settings (the gear, top right), System, About.
+2. Go down to Android TV OS build and press the center button seven times, until it says you're a developer.
+3. Go back to System and open Developer options at the bottom.
+4. Turn on USB debugging. Despite the name, on many boxes this is what opens adb on the network.
+5. Turn on Wireless debugging if it's there. Tick Always allow on this network and pick Allow, but only on your own network.
+6. Note the IP address, on the Wireless debugging screen or under Settings, Network & Internet, your network.
+
+**Android TV with Device Preferences in its settings:** the same, but it's Settings, Device Preferences, About, then Build seven times. Developer options is under Device Preferences. If there's also a Network debugging or ADB debugging switch, turn that on too.
+
+**Fire TV:**
+
+1. Check that it can run APKs at all: Settings, My Fire TV, About. If the software version starts with 1, it's Vega OS, and you can stop here.
+2. Open Settings, My Fire TV (Device on some), Developer Options. If that's missing, open About, highlight the device's name and press the center button seven times.
+3. Turn on ADB Debugging.
+4. Note the IP address under My Fire TV, About, Network.
+
+### Connect, push and install
+
+1. In deADBoot, open the Android TV tab (`Ctrl+8`).
+2. Type the TV's IP address and press Connect.
+3. On the TV, tick Always allow from this computer and pick Allow. deADBoot waits up to 90 seconds for you to find the remote.
+
+   3.5. If it says the connection was refused, the TV wants pairing first. That's once per computer. On the TV open Wireless debugging, Pair device with pairing code, and leave that screen up. Type its address with the port and its 6-digit code into the second row and press Pair. deADBoot connects by itself afterwards. If it can't find the port, type the one from the main Wireless debugging screen into the first row, since that's a different one.
+4. Add the APKs, or drop them on the tab. `.apks` and `.xapk` bundles work too.
+5. Press Push and install, and check that the question names your TV.
+6. Press Open it on the TV.
+
+The app is now on the TV. An app made for TVs shows up in the TV's own app list. A phone app doesn't, since Android TV only lists apps that declare a TV launcher entry. Open those from here, or on the TV under Settings, Apps, See all apps. deADBoot tells you which kind you installed. Once connected, the TV is a device like any other, so the Apps and Files tabs work on it too.
+
+### If it doesn't work
+
+- **The install never finishes, or it says Package verification rejected the app.** That's Play Protect, and adb doesn't say a word while it waits. Look at the TV and pick Install anyway if it offers that. If it only says Got it, open the Play Store's settings on the TV, turn off Scan apps with Play Protect, install, then turn it back on.
+- **It worked yesterday.** The TV was asleep, got a new IP address, or restarted. Some boxes switch Wireless debugging off at every restart and pick a new port. Turn it back on and connect again. You don't have to pair again.
+- **Find it for me finds nothing.** That's normal for a TV that only has USB debugging, and some routers block the announcements. Type the IP address.
+
+When you're done, turn USB debugging and Wireless debugging off on the TV. While they're on, anyone on your network can knock, and one wrong press of Allow lets them in. NEVER forward port 5555 on your router.
 
 ## Setting up Shizuku and an F-Droid client
 
@@ -224,7 +276,7 @@ Now deADBoot is running, every command it sends is in front of you, and your pho
 5. Under "Use workflow from", pick the tag you just made. NOT `main`, or there's nothing to attach the files to.
 6. Run it. It runs every check, builds the AppImage and the EXE from that tag with the tag as their version, and attaches both plus their `.sha256` files to the release.
 
-If a run fails halfway, fix it and run it again on the same tag. The files get replaced.
+If a run fails, the release has no files yet. Open the run and press Re-run failed jobs first, since the finished builds are kept and an emulator sometimes just has a bad day. If it fails again, it's a real problem: fix it, and run it again on the same tag or a new one. The files get replaced. The Android TV emulator job is a check only. A release still gets its files when that one fails.
 
 ## License
 

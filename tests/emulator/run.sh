@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Runs inside the emulator job once the emulator has booted.
+# Runs inside an emulator job once the emulator has booted.
+#
+# Usage: bash tests/emulator/run.sh [TEST_FILE]     (the phone tests when left out)
 set -euo pipefail
+tests=${1:-tests/emulator/test_emulator.py}
 
 for c in adb python3; do
     command -v "$c" >/dev/null 2>&1 || { printf 'missing command: %s\n' "$c" >&2; exit 1; }
@@ -41,7 +44,7 @@ export ANDROID_SERIAL
 export DEADBOOT_EMULATOR=1
 export DEADBOOT_TEST_APKS="$apks"
 export QT_QPA_PLATFORM=offscreen
-if ! python3 -m pytest -v -rA tests/emulator; then
+if ! python3 -m pytest -v -rA "$tests"; then
     # Say why, so a failure here is diagnosable from the Actions log alone.
     printf '\n%s\n' "---- adb devices ----" >&2
     adb devices -l >&2 || true

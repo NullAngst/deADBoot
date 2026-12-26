@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the tiny APKs the emulator tests install: a base app, a feature split for it,
-# and an app targeting SDK 17 for the low-target-SDK block. No code, manifest only.
+# an app targeting SDK 17 for the low-target-SDK block, and one app each with a TV and a phone launcher entry.
+# No code, manifest only: the launcher entries point at Android's own empty Activity.
 # Uses the newest build-tools and platform already on the machine (GitHub's runners ship them).
 #
 # Usage: bash tests/emulator/build_test_apks.sh OUTPUT_DIR
@@ -83,5 +84,22 @@ build oldsdk '<manifest xmlns:android="http://schemas.android.com/apk/res/androi
   <uses-sdk android:minSdkVersion="9" android:targetSdkVersion="17"/>
   <application android:hasCode="false" android:label="deADBoot old"/>
 </manifest>'
+
+launchable() {
+    build "$1" '<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.deadboot.'"$1"'" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34"/>
+  <application android:hasCode="false" android:label="deADBoot '"$1"'">
+    <activity android:name="android.app.Activity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.'"$2"'"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>'
+}
+launchable tvapp LEANBACK_LAUNCHER
+launchable phoneapp LAUNCHER
 
 printf 'built test APKs in %s with %s and %s\n' "$out" "${bt##*/}" "${plat##*/}"

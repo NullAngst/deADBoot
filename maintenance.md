@@ -10,9 +10,11 @@ A check to run every couple of months. deADBoot pins nothing, so the risk is dri
 
 ## 1. CI and builds
 
-1. Open the Actions tab and run the Build workflow by hand on `main`. Linux, emulator and Windows should be green, and the finished builds are under Artifacts. The release job fails with "no release to attach to". That's expected on a branch, since it only publishes from a tag.
+1. Open the Actions tab and run the Build workflow by hand on `main`. Linux, both emulators and Windows should be green, and the finished builds are under Artifacts. The release job fails with "no release to attach to". That's expected on a branch, since it only publishes from a tag.
 2. If the Linux job fails at the runner itself, GitHub has probably retired `ubuntu-22.04`. Change `runs-on` in `.github/workflows/build.yml` to the oldest Ubuntu LTS runner still offered, since an AppImage only runs on systems with a glibc at least as new as the one it was built on.
 3. If the emulator job fails while starting the emulator, check which API level `build/latest-api.sh` picked. A brand-new API sometimes isn't ready in the emulator runner for a few weeks. That's the price of not pinning. Wait, or temporarily hardcode the previous level in the workflow and leave yourself a note in CHANGELOG.md to remove it.
+
+   3.5. The Android TV job picks the newest `android-tv` image for `x86`. If the script finds none, Google has moved the TV images to another arch. Run `sdkmanager --list` and look for `android-tv`, then change `android-tv x86` and `arch:` in the `tv` job.
 4. If the Windows job fails at the smoke test, read the printed self-test log. "module not found" or a missing data file means PyInstaller left something out; add it with `--hidden-import` or `--add-data` in `build/windows.ps1`.
 5. Run the unit tests locally: `QT_QPA_PLATFORM=offscreen python -m pytest tests --ignore=tests/emulator`. If `test_window_fits_one_ordinary_monitor` fails, some new help text or button row is too wide: build help text with `para()` from `deadboot/ui/common.py`, and split long button rows.
 
@@ -43,6 +45,16 @@ Check these still resolve and return what `deadboot/downloads.py` expects:
 1. Read `https://support.google.com/android-developer-console/answer/16561738` and Google's developer verification guide.
 2. Has it reached the US, or gone global? Is ADB still a supported path for unverified apps? Has Google documented how it detects ADB installs, and does that cover Shizuku-based installers (which may not set the internal from-ADB flag `pm install` uses)?
 3. Update the "honest limits" section of README.md if anything changed. If the Shizuku path stops working for unverified apps, say so plainly and point people at the cable install.
+
+## 4.5. Android TV
+
+Menus on TVs move with every Android version. `deadboot/tvguide.py` holds every word the Android TV tab says, and the README section "Installing apps on an Android TV box" repeats the steps. Change both.
+
+1. With an ONN or another Google TV box at hand, follow the README steps from the start and check each menu name. Then connect, install one TV app and one phone app, and press Open it on the TV.
+2. Restart the box and press Connect again. If that needs something the tab doesn't mention, add it.
+3. Read Android's page on wireless adb (`https://developer.android.com/tools/adb`): which Android version TVs need for pairing, and whether `adb pair` or `adb connect` changed what they print. `deadboot/tvconnect.py` reads those texts, because `adb connect` exits with 0 even when it failed.
+4. Check which Fire TV models run Vega OS now, and whether its version still starts with 1. Update the Fire TV text in both places.
+5. Check whether ONN has a box with a 64-bit system yet. If so, the "32-bit only" lines need the exception. The check before sending asks the box itself, so that part keeps working.
 
 ## 5. Device-side behavior
 
