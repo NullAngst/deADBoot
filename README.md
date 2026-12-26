@@ -276,7 +276,9 @@ Now deADBoot is running, every command it sends is in front of you, and your pho
 5. Under "Use workflow from", pick the tag you just made. NOT `main`, or there's nothing to attach the files to.
 6. Run it. It runs every check, builds the AppImage and the EXE from that tag with the tag as their version, and attaches both plus their `.sha256` files to the release.
 
-If a run fails, the release has no files yet. Open the run and press Re-run failed jobs first, since the finished builds are kept and an emulator sometimes just has a bad day. If it fails again, it's a real problem: fix it, and run it again on the same tag or a new one. The files get replaced. The Android TV emulator job is a check only. A release still gets its files when that one fails.
+Only the Linux and Windows jobs decide whether the release gets its files. The two emulator jobs are checks. The run turns red when one of them fails, but the files are attached anyway, so look at the release before you worry.
+
+If the Linux or Windows job fails, the release has no files yet. Open the run and press Re-run failed jobs first, since a download sometimes just has a bad day. If it fails again, it's a real problem. Fix it on `main` and make a new release, because a run on the old tag builds the old code with the old workflow.
 
 ## License
 

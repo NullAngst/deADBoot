@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.26 - Releases get their files
+
+* A release no longer waits for the emulator tests. They depend on an emulator booting and on GitHub and F-Droid answering, and a bad day there left v1.7.0 and v1.8.0 without files even though both builds were fine. The tests still run on every pull request, on main and next to a release build
+* The build signs in to GitHub's API with its own token. Without one GitHub allows 60 lookups an hour per address, and its runners share theirs with other people's builds
+* When GitHub refuses a lookup because of that limit, deADBoot says so and when to try again. It used to show only "HTTP Error 403"
+
 ## 2026.12.26 - v1.8.0 - Android TV
 
 * New Android TV tab (Ctrl+8) that pushes and installs APKs on an ONN box, a Chromecast, another Android TV or a Fire TV over the network. It has the steps to get each kind ready, connects by IP address or pairing code, waits for you to press Allow on the TV, and opens the app there afterwards

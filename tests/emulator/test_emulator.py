@@ -199,11 +199,16 @@ def test_logcat_capture(runner, qapp):
     assert any("hello-from-ci" in ln for ln in lines)
 
 
-def test_shizuku_install_and_start(ops):
+@pytest.fixture
+def shizuku(ops):
+    """Shizuku on the emulator. Without it the recipe opens its Play listing and waits five minutes for a tap."""
     if not ops.package_installed(SHIZUKU_PKG):
         fetched = downloads.fetch_source("shizuku", hostplatform.cache_dir() / "apks", hostplatform.cache_dir())
         r = ops.install([str(fetched.path)], reinstall=True)
         assert r.ok, r.text
+
+
+def test_shizuku_install_and_start(ops, shizuku):
     starter, how = ops.shizuku_starter()
     assert starter, how
     r = ops.shizuku_start(root=False)
@@ -211,7 +216,7 @@ def test_shizuku_install_and_start(ops):
     assert ops.shizuku_running()
 
 
-def test_new_phone_setup_recipe_for_real(runner):
+def test_new_phone_setup_recipe_for_real(runner, shizuku):
     recipes.install_examples()
     r = recipes.load(hostplatform.recipes_dir() / "new-phone-setup.toml")
     ops = DeviceOps(runner, SERIAL)

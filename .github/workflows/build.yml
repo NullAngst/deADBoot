@@ -54,6 +54,8 @@ jobs:
       - name: Build AppImage
         if: github.event_name == 'workflow_dispatch'
         # Called through bash: files uploaded with GitHub's web UI lose the executable bit.
+        env:
+          DEADBOOT_GITHUB_TOKEN: ${{ github.token }}
         run: bash build/appimage.sh
 
       - uses: actions/upload-artifact@v4
@@ -91,6 +93,8 @@ jobs:
         run: bash build/latest-api.sh
 
       - name: Run emulator tests
+        env:
+          DEADBOOT_GITHUB_TOKEN: ${{ github.token }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ steps.api.outputs.api }}
@@ -102,8 +106,6 @@ jobs:
           script: bash tests/emulator/run.sh
 
   tv:
-    # Not in the release job's needs: its image is a slower one to boot, and a hiccup there shouldn't leave a
-    # release without files.
     name: Installing on the Android TV emulator
     runs-on: ubuntu-latest
     steps:
@@ -174,7 +176,9 @@ jobs:
   release:
     name: Attach the builds to the release
     if: github.event_name == 'workflow_dispatch'
-    needs: [linux, emulator, windows]
+    # Not the emulator jobs. They depend on an emulator booting and on GitHub and F-Droid answering, and a bad day
+    # there left v1.7.0 and v1.8.0 without files. They already ran on the pull request and on main.
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
