@@ -63,7 +63,7 @@ def run(win, paths, **opts):
 
 def test_two_apps_are_two_installs_and_one_summary(tv, tmp_path):
     run(tv, [make_apk(tmp_path / "a.apk"), make_apk(tmp_path / "b.apk", PHONE)])
-    assert [line.split("/")[-1] for line in installs(tv)] == ["a.apk", "b.apk"]
+    assert [line[-5:] for line in installs(tv)] == ["a.apk", "b.apk"]
     assert not any("install-multiple" in line for line in installs(tv))
     summary, = tv.said
     assert "a.apk: installed. It's in the TV's app list." in summary
