@@ -1,6 +1,7 @@
 """Downloads that break off, and replacing platform-tools without losing the working copy."""
 
 import io
+import urllib.error
 
 import pytest
 
@@ -18,6 +19,40 @@ def test_a_download_that_breaks_off_is_an_error(tmp_path, monkeypatch):
     with pytest.raises(downloads.DownloadError, match="4 of 8 bytes"):
         downloads.download("https://example.org/x", tmp_path / "x")
     assert list(tmp_path.iterdir()) == []
+
+
+def refused(headers, reason="rate limit exceeded", code=403):
+    def urlopen(req, **_k):
+        raise urllib.error.HTTPError(req.full_url, code, reason, headers, None)
+    return urlopen
+
+
+def test_githubs_hourly_limit_is_explained(monkeypatch):
+    import time
+    at = int(time.mktime((2026, 12, 26, 14, 5, 0, 0, 0, -1)))
+    monkeypatch.setattr(downloads.urllib.request, "urlopen",
+                        refused({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(at)}))
+    with pytest.raises(downloads.DownloadError, match="60 lookups an hour.*Try again after 14:05"):
+        downloads.github_latest("a", "b")
+    monkeypatch.setattr(downloads.urllib.request, "urlopen", refused({}))
+    with pytest.raises(downloads.DownloadError, match="Try again in an hour"):
+        downloads.github_latest("a", "b")
+    monkeypatch.setattr(downloads.urllib.request, "urlopen", refused({}, "Forbidden"))
+    with pytest.raises(downloads.DownloadError, match="api.github.com.*Forbidden"):
+        downloads.github_latest("a", "b")
+
+
+def test_the_token_only_goes_to_githubs_api(monkeypatch):
+    asked = []
+    monkeypatch.setattr(downloads.urllib.request, "urlopen",
+                        lambda req, **_k: asked.append(req) or Reply(b'{"assets": []}', 14))
+    downloads.github_latest("a", "b")
+    monkeypatch.setenv(downloads.TOKEN_VAR, "secret")
+    downloads.github_latest("a", "b")
+    downloads.get_json("https://f-droid.org/repo/index-v2.json")
+    downloads.get_json("https://example.org/?api.github.com/")
+    assert [r.get_header("Authorization") for r in asked] == [None, "Bearer secret", None, None]
+    assert "Authorization" not in asked[1].headers          # urllib copies these to wherever it is redirected
 
 
 @pytest.fixture

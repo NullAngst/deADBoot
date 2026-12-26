@@ -29,7 +29,12 @@ mkdir -p -- "$root/dist"
 # 1. Newest python-appimage build. Releases are tagged python3.N; assets are named
 #    python3.N.x-cp3N-cp3N-manylinux_2_28_x86_64.AppImage (2_28 matches PyQt6's wheels).
 printf '%s\n' "Finding the newest portable Python"
-curl -fsSL -H 'Accept: application/vnd.github+json' \
+# Without a token GitHub allows 60 lookups an hour per address, and its runners share theirs with other builds.
+auth=()
+if [ -n "${DEADBOOT_GITHUB_TOKEN:-}" ]; then
+    auth=(-H "Authorization: Bearer $DEADBOOT_GITHUB_TOKEN")
+fi
+curl -fsSL --retry 3 "${auth[@]}" -H 'Accept: application/vnd.github+json' \
     'https://api.github.com/repos/niess/python-appimage/releases?per_page=100' >"$work/releases.json"
 py_url=$(python3 - "$work/releases.json" "$arch" <<'PY'
 import json, re, sys
@@ -57,7 +62,7 @@ print(best[1])
 PY
 )
 printf 'Using %s\n' "${py_url##*/}"
-curl -fsSL -o "$work/python.AppImage" "$py_url"
+curl -fsSL --retry 3 -o "$work/python.AppImage" "$py_url"
 chmod +x "$work/python.AppImage"
 (cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 ./python.AppImage --appimage-extract >/dev/null)
 appdir="$work/AppDir"
@@ -160,7 +165,7 @@ QT_QPA_PLATFORM=offscreen "$appdir/AppRun" --self-test
 # 7. Pack. mktemp makes the folder 0700 and appimagetool refuses an AppDir other users can't read,
 #    since an AppImage is run by people other than whoever built it.
 chmod -R a+rX -- "$appdir"
-curl -fsSL -o "$work/appimagetool" \
+curl -fsSL --retry 3 -o "$work/appimagetool" \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
 chmod +x "$work/appimagetool"
 out="$root/dist/deADBoot-$arch.AppImage"

@@ -12,6 +12,8 @@ A check to run every couple of months. deADBoot pins nothing, so the risk is dri
 
 1. Open the Actions tab and run the Build workflow by hand on `main`. Linux, both emulators and Windows should be green, and the finished builds are under Artifacts. The release job fails with "no release to attach to". That's expected on a branch, since it only publishes from a tag.
 2. If the Linux job fails at the runner itself, GitHub has probably retired `ubuntu-22.04`. Change `runs-on` in `.github/workflows/build.yml` to the oldest Ubuntu LTS runner still offered, since an AppImage only runs on systems with a glibc at least as new as the one it was built on.
+
+   2.5. The emulator jobs don't hold a release back, so a red one is easy to miss. Look at both here.
 3. If the emulator job fails while starting the emulator, check which API level `build/latest-api.sh` picked. A brand-new API sometimes isn't ready in the emulator runner for a few weeks. That's the price of not pinning. Wait, or temporarily hardcode the previous level in the workflow and leave yourself a note in CHANGELOG.md to remove it.
 
    3.5. The Android TV job picks the newest `android-tv` image for `x86`. If the script finds none, Google has moved the TV images to another arch. Run `sdkmanager --list` and look for `android-tv`, then change `android-tv x86` and `arch:` in the `tv` job.

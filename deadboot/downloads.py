@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
 import tempfile
 import time
 import tomllib
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -26,6 +28,10 @@ from typing import Callable
 from . import __version__, hostplatform
 
 UA = f"deADBoot/{__version__} (+https://github.com/NullAngst/deADBoot)"
+GITHUB_API = "https://api.github.com/"
+# Optional, and set by CI: GitHub's own runners share their addresses, so the hourly limit without a token is often
+# used up by somebody else's build.
+TOKEN_VAR = "DEADBOOT_GITHUB_TOKEN"
 FDROID_INDEX = "https://f-droid.org/repo/index-v2.json"
 FDROID_REPO = "https://f-droid.org/repo"
 REPO_XML = ("https://dl.google.com/android/repository/repository2-3.xml",
@@ -45,13 +51,30 @@ def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
     return urllib.request.Request(url, headers=h)
 
 
+def _rate_limited(exc: Exception) -> str:
+    """What to tell the person when GitHub refused because of its hourly limit, or ''."""
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (403, 429):
+        return ""
+    if exc.headers.get("X-RateLimit-Remaining") != "0" and "rate limit" not in str(exc.reason).lower():
+        return ""
+    reset = exc.headers.get("X-RateLimit-Reset") or ""
+    when = f"after {time.strftime('%H:%M', time.localtime(int(reset)))}" if reset.isdigit() else "in an hour"
+    return (f"GitHub won't answer for now. It allows 60 lookups an hour per internet address, and yours are used up. "
+            f"Try again {when}. On a VPN you share that limit with everyone on the same server.")
+
+
 def get_json(url: str) -> object:
-    hdr = {"Accept": "application/vnd.github+json"} if "api.github.com" in url else {}
+    req = _request(url)
+    if url.startswith(GITHUB_API):
+        req.add_header("Accept", "application/vnd.github+json")
+        token = os.environ.get(TOKEN_VAR)
+        if token:
+            req.add_unredirected_header("Authorization", f"Bearer {token}")     # never passed on to another host
     try:
-        with urllib.request.urlopen(_request(url, hdr), timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as exc:  # noqa: BLE001 - surface any network failure as one error type
-        raise DownloadError(f"{url}: {exc}") from exc
+        raise DownloadError(_rate_limited(exc) or f"{url}: {exc}") from exc
 
 
 def get_text(url: str) -> str:
@@ -140,7 +163,7 @@ def package_names(src: dict) -> list[str]:
 
 
 def github_latest(owner: str, repo: str) -> dict:
-    data = get_json(f"https://api.github.com/repos/{owner}/{repo}/releases/latest")
+    data = get_json(f"{GITHUB_API}repos/{owner}/{repo}/releases/latest")
     if not isinstance(data, dict) or "assets" not in data:
         raise DownloadError(f"unexpected GitHub API reply for {owner}/{repo}")
     return data
