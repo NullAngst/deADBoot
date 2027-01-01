@@ -343,7 +343,7 @@ class FlashTab(Tab):
     def build_root(self) -> None:
         box, lay = section("Root (Magisk)")
         self.root_lab = label("The boot image must match the exact build on the phone. Start with the phone booted "
-                              "and adb working.")
+                              "and adb working. Steps that need the bootloader reboot the phone there themselves.")
         lay.addWidget(self.root_lab)
         row = QHBoxLayout()
         self.src_device = QRadioButton("Read from the rooted phone (dd)")
@@ -377,10 +377,14 @@ class FlashTab(Tab):
         lay.addLayout(row)
         row = QHBoxLayout()
         self.r5 = self.gate(QPushButton("&5 Pull patched image"), {"device"})
-        self.r6 = self.gate(QPushButton("&6 Test boot (boot devices)"), {"bootloader"})
-        self.r7 = self.gate(QPushButton("&7 Flash patched image"), FB)
+        # Step 5 needs the phone booted and a test boot ends with it booted, so these take it to the bootloader
+        # themselves. They used to be greyed out at exactly the point where they were next.
+        self.r6 = self.gate(QPushButton("&6 Test boot (boot devices)"), {"device"} | FB)
+        self.r7 = self.gate(QPushButton("&7 Flash patched image"), {"device"} | FB)
         self.r7.setProperty("danger", True)
-        self.restore_btn = self.gate(QPushButton("Restore &stock image"), FB)
+        self.restore_btn = self.gate(QPushButton("Restore &stock image"), {"device"} | FB)
+        for w in (self.r6, self.r7, self.restore_btn):
+            w.setToolTip("Reboots the phone to the bootloader first if it isn't there.")
         for w in (self.r5, self.r6, self.r7, self.restore_btn):
             row.addWidget(w)
         lay.addLayout(row)
@@ -1174,7 +1178,14 @@ class FlashTab(Tab):
             shutil.rmtree(out, ignore_errors=True)
             return f"Extracted {part}.img from payload.bin."
 
-        self.job(work, lambda msg: self.root_status.setText(msg + f" Saved as {stock}."))
+        def extract(w):
+            msg = work(w)
+            # Two nightlies can share a build ID, and with it this folder. What was patched from the image that
+            # was here before must not pass for a patched copy of this one.
+            magisk.patched_path(serial, b.build_id, part).unlink(missing_ok=True)
+            return msg
+
+        self.job(extract, lambda msg: self.root_status.setText(msg + f" Saved as {stock}."))
 
     def root_push(self) -> None:
         if not self.build or not self.root_part:
@@ -1230,7 +1241,9 @@ class FlashTab(Tab):
             return magisk.check_patched(patched, stock)
 
         def done(chk):
-            self.root_status.setText(chk.message + (f" Saved as {patched}." if chk.ok else ""))
+            todo = "step 7 to flash it" if part == "init_boot" else "step 6 to try it once, or step 7 to flash it"
+            self.root_status.setText(chk.message + (f" Saved as {patched}. Next is {todo}. The phone reboots to the "
+                                                    "bootloader by itself." if chk.ok else ""))
             if not chk.ok:
                 warn(self, "Patched image rejected", chk.message)
 
@@ -1243,9 +1256,16 @@ class FlashTab(Tab):
         p = magisk.patched_path(self.dev.serial, self.build.build_id, self.root_part)
         if not p.is_file() or not magisk.check_patched(p, magisk.stock_path(self.dev.serial, self.build.build_id,
                                                                           self.root_part)).ok:
-            warn(self, "Root", "No checked patched image for this build.")
+            warn(self, "Root", "No checked patched image for this build. Do step 5 first.")
             return None
         return p
+
+    def cable_ok(self) -> bool:
+        if not self.dev.is_tcp:
+            return True
+        info(self, "Root", "This phone is connected over the network, and the bootloader only talks over USB. Plug in "
+                           "the cable, select the phone's USB entry in the list and start again at step 1.")
+        return False
 
     def root_test_boot(self) -> None:
         p = self._patched()
@@ -1255,23 +1275,38 @@ class FlashTab(Tab):
             warn(self, "No test boot", "init_boot devices have no equivalent of a test boot, so the patched image "
                                        "goes straight to a flash. The saved stock image is your way back.")
             return
-        if self.guard("Test boot the patched boot image once (nothing is written)", f"fastboot boot {p}"):
-            self.run_ops(lambda o: o.boot_image(str(p)), "Booted. If the phone comes up rooted, flash it for real.")
+        if not self.cable_ok():
+            return
+
+        def fn(o):
+            r = o.ensure_bootloader()
+            return o.boot_image(str(p)) if r.ok else r
+
+        if self.guard("Test boot the patched boot image once (nothing is written)", self.plan_text(fn)):
+            self.run_ops(fn, "The phone is starting the patched image. If Magisk says it's installed once the phone is "
+                             "up, go on with step 7 to make it permanent. If the phone doesn't come up, hold the power "
+                             "button until it restarts. Nothing was written, so it starts as before.",
+                         what="The test boot")
 
     def root_flash(self) -> None:
         p = self._patched()
         if not p or not self.root_check_profile():
             return
-        part = self.root_part
-        if not self.guard(f"Flash the Magisk-patched {part} to the active slot",
-                          self.plan_text(lambda o: o.flash(part, str(p), "active")) +
-                          "\n\nRelock is disabled for this device after this."):
+        if not self.cable_ok():
             return
+        part = self.root_part
 
         def fn(o):
-            if not o.dry:               # before the flash: a failed one may still have written something
+            r = o.ensure_bootloader()
+            if not r.ok:
+                return r
+            if not o.dry and not o.planning:    # before the flash: a failed one may still have written something
                 DeviceState(o.serial).record_magisk_flash()
             return o.flash(part, str(p), "active")
+
+        if not self.guard(f"Flash the Magisk-patched {part} to the active slot",
+                          self.plan_text(fn) + "\n\nRelock is disabled for this device after this."):
+            return
 
         self.run_ops(fn, "Patched image flashed. Reboot to system.",
                      lambda st: magisk.cleanup_old_builds(st.serial), what=f"Flashing the patched {part}")
@@ -1285,12 +1320,17 @@ class FlashTab(Tab):
         if not found:
             warn(self, "Restore", "No saved stock image for this device.")
             return
-        stock, part = found
-        if not self.guard(f"Flash the saved stock {part} back ({stock.parent.name})",
-                          self.plan_text(lambda o: o.flash(part, str(stock), "active"))):
+        if not self.cable_ok():
             return
-        self.run_ops(lambda o: o.flash(part, str(stock), "active"), "Stock image restored. Reboot to system.",
-                     what=f"Restoring the stock {part}")
+        stock, part = found
+
+        def fn(o):
+            r = o.ensure_bootloader()
+            return o.flash(part, str(stock), "active") if r.ok else r
+
+        if not self.guard(f"Flash the saved stock {part} back ({stock.parent.name})", self.plan_text(fn)):
+            return
+        self.run_ops(fn, "Stock image restored. Reboot to system.", what=f"Restoring the stock {part}")
 
     # ================================================================ samsung
 

@@ -367,10 +367,22 @@ class DeviceOps:
                 # going down, and the next command finds no phone.
                 self.wait_gone()
             if not self.wait_for(target, timeout=240):
-                return Result(1, res.out, f"device did not reach {to} mode in time")
+                text = f"device did not reach {to} mode in time"
+                if target in FASTBOOT_MODES:
+                    # adb works through Windows' own driver and fastboot doesn't, so this can be the first sign.
+                    text += (". If the phone's own screen says Fastboot, it got there and deADBoot can't see it. On "
+                             "Windows that is a missing fastboot driver, on Linux missing USB permissions. Leave the "
+                             "phone there and press USB help in the top bar for the steps.")
+                return Result(1, res.out, text)
             if target in FASTBOOT_MODES and not self.planning:
                 self.cancel.wait(SETTLE_S)
         return res
+
+    def ensure_bootloader(self) -> Result:
+        """Get the phone to the bootloader, unless it is there already."""
+        if self.state() == "bootloader":
+            return Result(0, "", "")
+        return self.reboot("bootloader")
 
     def _wait_recovery(self, res: Result, mode: str) -> Result:
         """After a reboot to recovery. Many recoveries (Lineage Recovery among them) keep adb off on their

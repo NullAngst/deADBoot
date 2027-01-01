@@ -1,8 +1,6 @@
 # deADBoot
 
-deADBoot is a desktop app for Linux and Windows that drives `adb`, `fastboot`, `heimdall` and `scrcpy` for you, so you can rescue data off old or dying Android phones, move files without MTP, install and keep F-Droid apps updated the privileged way, mirror a phone with a dead screen, push apps onto an Android TV box, and unlock, flash and root devices that allow it.
-
-It's for people who own the phone in front of them and are tired of typing half-remembered commands. Every command deADBoot runs is shown in the log pane, so you always know what it did.
+deADBoot is a desktop app for Linux and Windows that runs `adb`, `fastboot`, `heimdall` and `scrcpy` for people who own the phone in front of them and are tired of typing half-remembered commands. It rescues data off old or dying Android phones, moves files without MTP, installs F-Droid apps and keeps them updated, mirrors a phone with a dead screen, pushes apps onto an Android TV box, and unlocks, flashes and roots devices that allow it. Every command it runs is shown in the log pane, so you always know what it did.
 
 ## Read this first: the honest limits
 
@@ -17,7 +15,7 @@ It's for people who own the phone in front of them and are tired of typing half-
 - **Newer Fire TV sticks can't run Android apps.** The Fire TV Stick 4K Select and the 2026 Fire TV Stick HD run Vega OS, which isn't Android. No tool can put an APK on them. Older Fire TVs, ONN boxes and anything else with Google TV or Android TV are fine.
 - **Out of scope.** EDL, MediaTek BROM and other vendor rescue modes. Xiaomi's Mi Unlock waiting period. Carrier-locked bootloaders.
 
-## Prerequisites
+## What you need
 
 ### Linux
 
@@ -67,6 +65,8 @@ It's one file, no installer. It unpacks itself to a temp folder each launch, so 
 3. Plug it in and tap Allow on the prompt (tick Always allow from this computer).
 
 For a TV box it goes over the network instead. See [Installing apps on an Android TV box](#installing-apps-on-an-android-tv-box).
+
+Now deADBoot is running, the phone is in the device panel on the left, and every command sent to it is in front of you. Tinker as you see fit: profiles, recipes and the do-not-touch list are all plain text.
 
 ## Usage by tab
 
@@ -187,14 +187,16 @@ For GrapheneOS you also need `allowed_signers` from its install guide, once. deA
 The boot image has to match the exact build on the phone, so the Root section is ordered steps:
 
 1. Read build: fingerprint, build ID and active slot from the booted phone.
-2. Pick partition: reboots to the bootloader, asks `has-slot:init_boot`, compares with the package, reboots back. If they disagree it stops.
+2. Pick partition: reads the partition list over adb to see if there's an `init_boot`, and compares that with the package. If the phone doesn't allow reading it, it reboots to the bootloader, asks `has-slot:init_boot` there and reboots back. If they disagree it stops.
 3. Get stock image: out of the factory zip whose build ID matches, out of the ROM zip's `payload.bin` with `payload-dumper-go`, or straight off a rooted phone with `dd`. A phone rooted with Magisk boots the patched image, so `dd` reads that one back. deADBoot refuses it when it finds Magisk's files in there. Use the zip in that case.
 4. Install Magisk if needed and push the image to `/sdcard/Download/`.
 5. Patch it in the Magisk app (Install, Select and patch a file), then Pull patched image. deADBoot takes the newest patched file, never one that was there before step 4, and checks the header and size.
-6. Test boot (only `boot` devices; `init_boot` devices like the Pixel 9 Pro have no test boot).
-7. Flash it to the active slot.
+6. Test boot: starts the patched image once without writing it (only `boot` devices; `init_boot` devices like the Pixel 9 Pro have no test boot). Some bootloaders refuse this. That says nothing about the image, so go on with step 7.
+7. Flash it to the active slot, then press "to system" at the top of the tab.
 
-Stock and patched images are kept per build in `~/.local/share/deadboot/devices/<serial>/<build-id>/` (Windows: `%LOCALAPPDATA%\deADBoot\devices\...`). **Restore stock image** flashes the stock one back from the bootloader, which is the fix for a bootloop.
+Press 6 and 7 with the phone booted or in the bootloader, whichever it's in. deADBoot reboots it to the bootloader if it has to. If the phone gets there and deADBoot can't see it, Windows is missing the fastboot driver, even if adb worked up to then: leave the phone there and press USB help. These steps need the cable, since the bootloader has no Wi-Fi.
+
+Stock and patched images are kept per build in `~/.local/share/deadboot/devices/<serial>/<build-id>/` (Windows: `%LOCALAPPDATA%\deADBoot\devices\...`). **Restore stock image** flashes the stock one back, which is the fix for a bootloop. A phone that no longer boots has to be put in the bootloader with its buttons first (Volume Down and Power on a Pixel).
 
 Every OTA or ROM update replaces the boot image and drops root. To redo it, boot the updated phone and run steps 1 to 7 again with the new build's package. deADBoot keeps the last two builds and cleans up older ones.
 
@@ -265,21 +267,27 @@ python -m deadboot
 
 Tests: `pip install pytest`, then `QT_QPA_PLATFORM=offscreen python -m pytest tests --ignore=tests/emulator`.
 
-Now deADBoot is running, every command it sends is in front of you, and your phone does what you told it to. Tinker as you see fit: profiles, recipes and the do-not-touch list are all plain text.
-
 ## Making a release
 
-1. Go to Releases, Draft a new release.
-2. Under Choose a tag, type the new version (like `v1.7.0`) and create it on `main`.
-3. Write the notes and publish it.
-4. Go to Actions, click the Build workflow, click Run workflow.
-5. Under "Use workflow from", pick the tag you just made. NOT `main`, or there's nothing to attach the files to.
-6. Run it. It runs every check, builds the AppImage and the EXE from that tag with the tag as their version, and attaches both plus their `.sha256` files to the release.
+1. Check that the newest entry in `CHANGELOG.md` has the new version in its heading, like `v1.9.0`.
+2. Go to Releases, Draft a new release.
+3. Under Choose a tag, type that version exactly and create it on `main`.
+4. Set the title to the entry's heading without the date and the link.
+5. Paste everything under that heading as the notes, and every entry below it down to the previous version.
+6. Publish it.
+7. Go to Actions, click the Build workflow, click Run workflow.
+8. Under "Use workflow from", pick the tag you just made. NOT `main`, or there's nothing to attach the files to.
+9. Run it. It runs every check, builds the AppImage and the EXE from that tag with the tag as their version, and attaches both plus their `.sha256` files to the release.
 
 Only the Linux and Windows jobs decide whether the release gets its files. The two emulator jobs are checks. The run turns red when one of them fails, but the files are attached anyway, so look at the release before you worry.
 
 If the Linux or Windows job fails, the release has no files yet. Open the run and press Re-run failed jobs first, since a download sometimes just has a bad day. If it fails again, it's a real problem. Fix it on `main` and make a new release, because a run on the old tag builds the old code with the old workflow.
 
+## More
+
+- [CHANGELOG.md](CHANGELOG.md): what changed in each update
+- [maintenance.md](maintenance.md): what to check every couple of months
+
 ## License
 
-GPL-3.0. See `LICENSE`.
+GPL-3.0. The full text is in [LICENSE](LICENSE).
