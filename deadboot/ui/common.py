@@ -195,6 +195,20 @@ def show_text(parent, title: str, text: str) -> None:
     TextDialog(parent, title, text).exec()
 
 
+MODE_NAMES = {"device": "booted", "recovery": "in recovery", "sideload": "in sideload mode",
+              "bootloader": "in the bootloader", "fastbootd": "in fastbootd"}
+
+
+def why_grey(modes: set[str] | None, dev) -> str:
+    """Why a button is greyed out: the modes it needs, and the one the phone is in."""
+    if dev is None:
+        return "Connect a phone first."
+    names = [text for mode, text in MODE_NAMES.items() if mode in (modes or ())]
+    needs = " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+    now = MODE_NAMES.get(dev.state)
+    return f"Needs the phone {needs}." + (f" It is {now} now." if now else "")
+
+
 class Tab(QWidget):
     """Base class: knows the current device and greys out what its mode can't do."""
 
@@ -204,13 +218,15 @@ class Tab(QWidget):
         super().__init__(parent)
         self.app = app
         self._gated: list[tuple[QWidget, set[str] | None]] = []
+        self._own_tips: dict[QWidget, str] = {}        # what a greyed out widget's tooltip says otherwise
 
     @property
     def dev(self):
         return self.app.current
 
     def gate(self, widget: QWidget, modes: set[str] | None = None) -> QWidget:
-        """Enable widget only when a device in one of these modes is selected (None: any device)."""
+        """Enable widget only when a device in one of these modes is selected (None: any device). While it is
+        greyed out its tooltip says why."""
         self._gated.append((widget, modes))
         return widget
 
@@ -218,6 +234,11 @@ class Tab(QWidget):
         for w, modes in self._gated:
             ok = dev is not None and (modes is None or dev.state in modes)
             w.setEnabled(ok)
+            if not ok:
+                self._own_tips.setdefault(w, w.toolTip())
+                w.setToolTip(why_grey(modes, dev))
+            elif w in self._own_tips:
+                w.setToolTip(self._own_tips.pop(w))
         self.on_device(dev)
 
     def on_device(self, dev) -> None:

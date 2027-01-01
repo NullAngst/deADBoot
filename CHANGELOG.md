@@ -1,12 +1,28 @@
 # Changelog
 
+Format: [Better Changelogs](https://github.com/NullAngst/Better_Changelogs)
+
+## 2027.01.01 - v1.9.0 - Root steps that reboot the phone themselves, reasons on grey buttons - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.9.0)
+
+* Fixed the Root steps getting stuck after Pull patched image. Test boot, Flash patched image and Restore stock image only lit up with the phone in the bootloader, and pulling the image needs it booted. They work from the booted phone now and reboot it to the bootloader themselves. The confirmation shows that reboot too.
+* Fixed Flash patched image going grey again after a test boot, which ends with the phone booted.
+* Fixed Flash patched image accepting an image that was patched for an earlier nightly. Nightlies can share a build ID, and then the old patched image passed the size check. Get stock image now deletes it, so the new one has to be patched first.
+* Added the reason to the tooltip of every button that's greyed out because of the phone's mode, like "Needs the phone in the bootloader. It is booted now."
+* Added what to do next to the message after Pull patched image.
+* Added a hint about the fastboot driver when a phone reaches the bootloader and deADBoot can't see it there. On Windows adb can work fine without that driver, so this is often the first time it's missed.
+* Added a check that stops those three steps on a phone connected over Wi-Fi, since the bootloader only talks over USB.
+* Fixed a test that could fail at random and leave a release without its files. Nothing in the app was wrong.
+* Changed this file, README.md and maintenance.md to the Better Changelogs layout.
+
+Why: Someone rooting a Pixel 6 Pro had a good patched image and a grey step 6, and nothing on the screen said the phone had to be rebooted first.
+
 ## 2026.12.26 - Releases get their files
 
 * A release no longer waits for the emulator tests. They depend on an emulator booting and on GitHub and F-Droid answering, and a bad day there left v1.7.0 and v1.8.0 without files even though both builds were fine. The tests still run on every pull request, on main and next to a release build
 * The build signs in to GitHub's API with its own token. Without one GitHub allows 60 lookups an hour per address, and its runners share theirs with other people's builds
 * When GitHub refuses a lookup because of that limit, deADBoot says so and when to try again. It used to show only "HTTP Error 403"
 
-## 2026.12.26 - v1.8.0 - Android TV
+## 2026.12.26 - v1.8.0 - Android TV - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.8.0)
 
 * New Android TV tab (Ctrl+8) that pushes and installs APKs on an ONN box, a Chromecast, another Android TV or a Fire TV over the network. It has the steps to get each kind ready, connects by IP address or pairing code, waits for you to press Allow on the TV, and opens the app there afterwards
 * It checks that an APK fits the device's CPU before sending it. Most streaming boxes run 32-bit apps only, and Android only says no after the whole file went over Wi-Fi
@@ -18,7 +34,7 @@
 * CI installs and opens apps on an Android TV emulator. That job doesn't hold back a release
 * Fixed the test that kept v1.7.0 from getting its files. It failed when Android ended the test's log stream early. Nothing in the app was wrong
 
-## 2026.12.23 - v1.7.0 - Safety and bug fixes
+## 2026.12.23 - v1.7.0 - Safety and bug fixes - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.7.0)
 
 * A command now goes to the phone you confirmed. With two phones plugged in, if the first one dropped off USB while the confirmation was open, the list moved on to the other one and the command went there. Flashes are refused in that case. Everything else is sent to the confirmed phone's serial
 * "Show me the commands" changes nothing in the phone's record. A dry run of a verified ROM used to mark it as installed, and the real relock was then allowed on whatever was really on the phone, which can brick it
@@ -60,9 +76,9 @@
 * changes.md is now CHANGELOG.md, with each release's version in its heading
 * 86 new tests
 
-Reasons for changes: a review of the whole code base. The worst finds were the wrong phone getting the command, a dry run that allowed a real relock, and the crash on the second file transfer.
+Why: A review of the whole code base. The worst finds were the wrong phone getting the command, a dry run that allowed a real relock, and the crash on the second file transfer.
 
-## 2026.12.18 - v1.6.0 - UX overhaul
+## 2026.12.18 - v1.6.0 - UX overhaul - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.6.0)
 
 * New "Do this on the phone" window. It lists what to press while a job waits on the phone, closes by itself when the phone gets there, and has a Stop button. Used for the unlock and relock prompts, sideloads, and recovery reboots. Recipes and the Flashing tab both get it
 * Sideload waits for the phone to finish installing and leave sideload mode (up to 15 minutes) before the next step. adb finishes as soon as the phone stops reading, often around 47%, while the phone is still installing
@@ -74,9 +90,9 @@ Reasons for changes: a review of the whole code base. The worst finds were the w
 * Recipe editor: the message field is a multi-line box. Step lists show long messages on one line, shortened
 * Plan window keeps line breaks in notes and wait messages
 
-Reasons for changes: after the ROM sideload, a LineageOS recipe sent adb reboot recovery while the phone was still installing, then waited for adb to see recovery. Lineage Recovery keeps adb off on its main menu, so it only went on after ADB was turned on by hand under Advanced. Nothing on screen said so, and the instructions that were there were too short.
+Why: After the ROM sideload, a LineageOS recipe sent adb reboot recovery while the phone was still installing, then waited for adb to see recovery. Lineage Recovery keeps adb off on its main menu, so it only went on after ADB was turned on by hand under Advanced. Nothing on screen said so, and the instructions that were there were too short.
 
-## 2026.12.18 - v1.5.0 - Bug fix
+## 2026.12.18 - v1.5.0 - Bug fix - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.5.0)
 
 * deADBoot never runs two fastboot commands at once. Device polls skip fastboot while a job is using it, and for 10 seconds after its last fastboot command, so a poll can't land between two steps and grab the phone
 * With a phone sitting in fastboot, the poller checks fastboot every 5th poll (about 10 s) instead of every poll, and asks getvar is-userspace once per appearance instead of every 2 seconds. fastboot run outside deADBoot can reach the phone again
@@ -88,18 +104,18 @@ Reasons for changes: after the ROM sideload, a LineageOS recipe sent adb reboot 
 * Unlock and relock wait up to 5 minutes for the answer on the phone, checking the lock state every 3 s, then fail with what to do (answer the prompt and Resume, or Abandon). Unlock is skipped when already unlocked and relock when already locked, so Resume after a late answer works
 * README notes the one-program-at-a-time fastboot limit on Windows. maintenance.md has a check for it
 
-Reasons for changes: on Windows a recipe failed at reboot steps with AdbWriteEndpointSync semaphore timeouts and "device not found", ran the steps after flashing unlock before the prompt on the phone could be answered, and fastboot outside deADBoot couldn't see the phone while deADBoot was open. Polls running fastboot every 2 seconds collided with the recipe's own commands and with outside fastboot, since only one process can hold the fastboot USB interface.
+Why: On Windows a recipe failed at reboot steps with AdbWriteEndpointSync semaphore timeouts and "device not found", ran the steps after flashing unlock before the prompt on the phone could be answered, and fastboot outside deADBoot couldn't see the phone while deADBoot was open. Polls running fastboot every 2 seconds collided with the recipe's own commands and with outside fastboot, since only one process can hold the fastboot USB interface.
 
-## 2026.12.16 - v1.4.0 - Bug fix
+## 2026.12.16 - v1.4.0 - Bug fix - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.4.0)
 
 * The recipe editor kept only id, label and kind for each input and dropped everything else on save. A recipe saved from the editor lost `optional = true`, so the empty extra images in the LineageOS recipes blocked the run with "no file chosen". It also dropped a stored hash
 * Inputs box now reads and writes a fourth column: `id | label | kind | optional`. Stored hashes are carried over by input id
 * Parsing moved to recipes.py (`format_input_line`, `parse_input_lines`) with tests, so the editor no longer does it by hand
 * Inputs box is taller, since the LineageOS recipes now have eight inputs
 
-Reasons for changes: a recipe built from the LineageOS one in the editor refused to run on a Pixel 6 Pro without vendor_kernel_boot.img, an image raven's install page doesn't list. Recipes already saved from the editor keep the lost flags until they are edited again: add `| optional` to each extra image line and save.
+Why: A recipe built from the LineageOS one in the editor refused to run on a Pixel 6 Pro without vendor_kernel_boot.img, an image raven's install page doesn't list. Recipes already saved from the editor keep the lost flags until they are edited again: add `| optional` to each extra image line and save.
 
-## 2026.12.15 - v1.3.0 - Bug fix
+## 2026.12.15 - v1.3.0 - Bug fix - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/v1.3.0)
 
 * LineageOS recipes and the Flashing tab now handle A/B phones with no recovery partition (Pixels such as the Pixel 6 Pro raven and Pixel 9 Pro caiman, and many other A/B phones). Lineage ships no recovery.img for these. The recovery is boot.img or vendor_boot.img, and the install page says to flash it, not boot it
 * New recipe action install_recovery: boots the image once if the phone has a recovery partition (the old behavior), otherwise flashes it to the active slot and reboots to recovery. A vendor_boot.img goes to vendor_boot, a boot.img or recovery.img to boot. The target comes from the image header, not the filename
@@ -111,16 +127,16 @@ Reasons for changes: a recipe built from the LineageOS one in the editor refused
 * Shipped recipe copies in the recipes folder that were never edited are replaced with the new versions on next start. Edited copies are left alone
 * The LineageOS profile checklist names all three recovery file types
 
-Reasons for changes: deADBoot required a recovery image to boot with fastboot boot. On A/B devices without a recovery partition, Lineage provides boot.img or vendor_boot.img instead, and a vendor_boot image can't be started with fastboot boot at all, so the Lineage recipes could not install on a Pixel 6 or newer. See https://wiki.lineageos.org/devices/raven/install/ and https://wiki.lineageos.org/devices/caiman/install/.
+Why: deADBoot required a recovery image to boot with fastboot boot. On A/B devices without a recovery partition, Lineage provides boot.img or vendor_boot.img instead, and a vendor_boot image can't be started with fastboot boot at all, so the Lineage recipes could not install on a Pixel 6 or newer. See https://wiki.lineageos.org/devices/raven/install/ and https://wiki.lineageos.org/devices/caiman/install/.
 
-## 2026.11.12 - v1.2.0 - Build fix
+## 2026.11.12 - V1.2.0 - Build fix - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/V1.2.0)
 
 * The window-width test measures in characters of real text: it times a sample sentence in the font in use and divides by that. Limits: 300 characters for the window, 250 for any tab
 * When it fails, it prints the font in use and every tab's width, so the log shows which tab grew
 
-Reasons for changes: the new window-width test broke both builds. A pixel limit failed on Windows, where the offscreen platform draws text about 1.5x wider (1456 px there, 930 px on Linux). Switching to Qt's "average character width" then failed on Linux: that number is read from the font file, and the runner's font said 6 px where the same-named font here says 8 px, so a fine 952 px window counted as too wide. Measured on real text across seven fonts from 6.3pt to 14.4pt, the fixed build is at most 176 characters per tab and 255 for the window, and the original bug is at least 367 and 395. The limits sit between the two.
+Why: The new window-width test broke both builds. A pixel limit failed on Windows, where the offscreen platform draws text about 1.5x wider (1456 px there, 930 px on Linux). Switching to Qt's "average character width" then failed on Linux: that number is read from the font file, and the runner's font said 6 px where the same-named font here says 8 px, so a fine 952 px window counted as too wide. Measured on real text across seven fonts from 6.3pt to 14.4pt, the fixed build is at most 176 characters per tab and 255 for the window, and the original bug is at least 367 and 395. The limits sit between the two.
 
-## 2026.11.12 - UX overhaul / Bug fixes
+## 2026.11.12 - UX overhaul, bug fixes
 
 * Main window no longer opens across several monitors. Long help lines in the Files, Apps and Backup tabs were not word-wrapped, so the Apps tab alone demanded 2161 px; it now needs under 700 and the whole window under 950. The window opens at 1360x880 or 92% of the screen it starts on, whichever is smaller, centered. A safety net wraps any long label, and a new test fails if any tab grows past 820 px
 * Recipes, Install and Debloat button rows split into two rows
@@ -144,15 +160,15 @@ Reasons for changes: the new window-width test broke both builds. A pixel limit 
 * Zip extraction (factory images, platform-tools, scrcpy) compared paths as strings, which let a "../dest-evil" entry through. It now checks real path containment
 * Self-test checks debloat-common.txt is bundled
 
-Reasons for changes: the window was unusable on a three-monitor desktop; the Shizuku guide left you guessing whether pairing was needed and how a client gets Shizuku access; Obtainium was installed under a package name the status check didn't know; you asked for a common-bloat preset that only marks; and the flashing review turned up the mapping wipe, the no-package crash and the smaller issues above.
+Why: The window was unusable on a three-monitor desktop; the Shizuku guide left you guessing whether pairing was needed and how a client gets Shizuku access; Obtainium was installed under a package name the status check didn't know; you asked for a common-bloat preset that only marks; and the flashing review turned up the mapping wipe, the no-package crash and the smaller issues above.
 
-## 2026.11.11 - v1.0.0 - CI hardening
+## 2026.11.11 - V1.0.0 - CI hardening - Release [here](https://github.com/NullAngst/deADBoot/releases/tag/V1.0.0)
 
 * New build/apt-install.sh retries apt up to five times with growing waits; the Linux job uses it for the Qt runtime libraries
 * The emulator job no longer installs any apt packages, since its tests only use QtCore
 * build/apt-install.sh added to the shellcheck step
 
-Reasons for changes: a release run failed in the Linux and emulator jobs because GitHub's runners could not resolve Ubuntu's package mirrors during apt-get. Nothing in deADBoot was at fault, but the emulator job did not need apt at all and the Linux job can ride out a short outage.
+Why: A release run failed in the Linux and emulator jobs because GitHub's runners could not resolve Ubuntu's package mirrors during apt-get. Nothing in deADBoot was at fault, but the emulator job did not need apt at all and the Linux job can ride out a short outage.
 
 ## 2026.11.11 - Emulator test hardening
 
@@ -161,7 +177,7 @@ Reasons for changes: a release run failed in the Linux and emulator jobs because
 * test_push_pull retries once and reports which case it hit: the emulator dropping out (passes, with a note), pull -a failing repeatedly while plain pull works (fails), or pull failing outright (fails)
 * More candidate system apps for the remove-and-restore test, which was skipped on the newest image
 
-Reasons for changes: the first emulator run in Actions lost its adb connection for a moment. A pull exited 1 with no output, the next test got "device offline", and the three tests after that passed. The log could not say whether the new image was still settling or whether pull -a caused it, so the test now tells those apart.
+Why: The first emulator run in Actions lost its adb connection for a moment. A pull exited 1 with no output, the next test got "device offline", and the three tests after that passed. The log could not say whether the new image was still settling or whether pull -a caused it, so the test now tells those apart.
 
 ## 2026.11.11 - Build fix
 
@@ -169,7 +185,7 @@ Reasons for changes: the first emulator run in Actions lost its adb connection f
 * The AppImage icon is now a 256x256 PNG rendered from data/deadboot.svg with the bundled Qt; the SVG .DirIcon is gone
 * Desktop entry lists one main category (Utility)
 
-Reasons for changes: the first AppImage build in Actions failed. mktemp creates the build folder with mode 0700 and the current appimagetool refuses to pack an AppDir other users can't read. It also warned that an SVG .DirIcon will become an error in a future release.
+Why: The first AppImage build in Actions failed. mktemp creates the build folder with mode 0700 and the current appimagetool refuses to pack an AppDir other users can't read. It also warned that an SVG .DirIcon will become an error in a future release.
 
 ## 2026.11.11 - Initial release
 
@@ -188,4 +204,4 @@ Reasons for changes: the first AppImage build in Actions failed. mktemp creates 
 * Five themes (normal light, normal dark, verdigris, Kawaii Light, Kawaii Dark) with danger styling in each
 * GitHub Actions: unit tests, AppImage on the oldest Ubuntu LTS runner, emulator tests on the newest system image, Windows one-file EXE with a self-test smoke check, release only when all pass
 
-Reasons for changes: first complete build from the deADBoot build spec. Developer verification wording in the README follows Google's current page (Indonesia, Singapore and Thailand from 2026-09-30, global in 2027) instead of the spec's earlier list.
+Why: First complete build from the deADBoot build spec. Developer verification wording in the README follows Google's current page (Indonesia, Singapore and Thailand from 2026-09-30, global in 2027) instead of the spec's earlier list.

@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -15,6 +16,20 @@ def isolated_dirs(tmp_path, monkeypatch):
     for var in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"):
         monkeypatch.setenv(var, str(tmp_path / var.lower()))
     yield
+
+
+_qapp = None
+
+
+@pytest.fixture(autouse=True)
+def qt_app(request):
+    """One QApplication for the whole run. When Python collects one, PyQt deletes every Qt object there is, and
+    that took the Runner away from whichever test was running at that moment."""
+    global _qapp
+    if _qapp is None and "emulator" not in request.path.parts:      # those run without the GUI libraries
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        _qapp = QApplication.instance() or QApplication(sys.argv[:1])
 
 
 def fixture_text(name: str) -> str:
